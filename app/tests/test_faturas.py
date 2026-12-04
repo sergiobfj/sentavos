@@ -142,7 +142,8 @@ def test_cenario_completo_de_ponta_a_ponta(
     assert c["gasto_total"] == 800.0  # o gasto NÃO mudou
     assert c["faturas_pagas"] == 400.0
 
-    # --- Pagamento dos 200 restantes ---
+    # --- Pagamento dos 200 restantes, dois dias depois ---
+    monkeypatch.setattr("app.rotas_cartao.hoje", lambda: dt.date(2026, 9, 22))
     r = client.post(
         f"/invoices/{fatura_id}/payments",
         json={"amount": 200.0, "date": "2026-09-22"},
@@ -398,7 +399,7 @@ def test_desfazer_pagamento_devolve_o_dinheiro_pra_carteira(
     comprar(nubank, compras, 100.0, dt.date(2026, 9, 10))
     fatura = client.get("/invoices").json()[0]
 
-    client.post(f"/invoices/{fatura['id']}/payments", json={"amount": 100.0, "date": "2026-09-30"})
+    client.post(f"/invoices/{fatura['id']}/payments", json={"amount": 100.0, "date": "2026-09-20"})
     assert caixa_de(client)["caixa"]["carteira"] == -100.0
 
     pagamento = client.get(f"/invoices/{fatura['id']}").json()["payments"][0]

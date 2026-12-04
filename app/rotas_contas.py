@@ -7,12 +7,14 @@ do saldo (observado + movimentos, qualidade do número) não mora aqui.
 import datetime as dt
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import field_validator
 from sqlalchemy import or_
 from sqlmodel import Session, SQLModel, func, select
 
 from app.auth import exigir_escrita, require_user
 from app.database import get_session
 from app.dominio import contas as dominio
+from app.dominio.dinheiro import arredondar, em_centavos
 from app.dominio.auditoria import ator_api, registrar
 from app.escopo import consulta, exigir
 from app.models import (
@@ -188,6 +190,11 @@ def excluir_conta(account_id: int, session: Session = Depends(get_session), dono
 
 
 class SaldoInformado(SQLModel):
+    @field_validator("balance")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
+
     balance: float
     observed_at: dt.datetime | None = None
     note: str | None = None
@@ -208,10 +215,13 @@ class SnapshotRead(SQLModel):
 
 
 def _ler_snapshot(session: Session, dono: User, s: AccountBalanceSnapshot) -> SnapshotRead:
+    # O persistido sai ao centavo, pela mesma regra do calculado (NUMERIC(14,2)
+    # já guarda assim; no SQLite de teste, um valor antigo com fração também).
     return SnapshotRead(
-        id=s.id, account_id=s.account_id, observed_at=dominio.utc(s.observed_at), balance=s.balance,
+        id=s.id, account_id=s.account_id, observed_at=dominio.utc(s.observed_at), balance=arredondar(s.balance),
         source=s.source, note=s.note, difference=dominio.diferenca(session, dono, s),
-        accepted_difference=s.accepted_difference, pending_difference=dominio.diferenca_pendente(session, dono, s),
+        accepted_difference=None if s.accepted_difference is None else arredondar(s.accepted_difference),
+        pending_difference=dominio.diferenca_pendente(session, dono, s),
     )
 
 
@@ -241,7 +251,7 @@ def informar_saldo(
     if instante > dominio.agora() + dt.timedelta(minutes=5):
         raise HTTPException(status_code=400, detail="O saldo observado não pode estar no futuro.")
     snap = AccountBalanceSnapshot(
-        user_id=dono.id, account_id=conta.id, observed_at=instante, balance=round(dados.balance, 2),
+        user_id=dono.id, account_id=conta.id, observed_at=instante, balance=arredondar(dados.balance),
         source=SnapshotSource.MANUAL, note=(dados.note or "").strip()[:200] or None,
     )
     session.add(snap)
@@ -312,7 +322,7 @@ def movimentos_da_conta(
                    reverse=True)[:limite]
     return [
         MovimentoRead(
-            date=m.data, occurred_at=m.ocorrido_em, amount=round(m.valor, 2), kind=m.tipo, description=m.descricao,
+            date=m.data, occurred_at=m.ocorrido_em, amount=arredondar(m.valor), kind=m.tipo, description=m.descricao,
             source=m.origem, source_id=m.origem_id,
             after_observation=atual.observado_em is not None and dominio.depois(m.data, m.ocorrido_em, atual.observado_em),
         )
@@ -326,6 +336,11 @@ def movimentos_da_conta(
 
 
 class Parte(SQLModel):
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
+
     account_id: int
     amount: float
 
@@ -341,7 +356,7 @@ def distribuir_saldo_agregado(
 ) -> AccountsSummary:
     exigir_escrita(dono)
     agregado = exigir(session, FinancialAccount, account_id, dono, "Conta")
-    destinos = [(exigir(session, FinancialAccount, p.account_id, dono, "Conta"), round(p.amount, 2)) for p in dados.destinos]
+    destinos = [(exigir(session, FinancialAccount, p.account_id, dono, "Conta"), arredondar(p.amount)) for p in dados.destinos]
     dominio.distribuir(session, dono, agregado, destinos, ator_api(dono.email), dados.note)
     session.commit()
     return resumo_das_contas(session, dono)
@@ -367,7 +382,7 @@ class TransferRead(SQLModel):
 
 def _ler_transferencia(session: Session, dono: User, t: Transfer) -> TransferRead:
     nomes = {c.id: c.name for c in session.exec(consulta(FinancialAccount, dono)).all()}
-    return TransferRead(**t.model_dump(exclude={"user_id", "created_at"}),
+    return TransferRead(**t.model_dump(exclude={"user_id", "created_at", "amount"}), amount=arredondar(t.amount),
                         from_name=nomes.get(t.from_account_id, "?"), to_name=nomes.get(t.to_account_id, "?"))
 
 
@@ -400,7 +415,8 @@ def criar_transferencia(
     if origem.archived or destino.archived:
         raise HTTPException(status_code=400, detail="Conta arquivada não transfere nem recebe.")
     t = Transfer(
-        user_id=dono.id, from_account_id=origem.id, to_account_id=destino.id, amount=round(dados.amount, 2),
+        # `TransferCreate` já arredondou (em_centavos); aqui é a mesma regra, por garantia.
+        user_id=dono.id, from_account_id=origem.id, to_account_id=destino.id, amount=arredondar(dados.amount),
         date=dados.date, occurred_at=dominio.utc(dados.occurred_at) if dados.occurred_at else None,
         description=(dados.description or "").strip()[:120] or None, note=(dados.note or "").strip()[:200] or None,
     )

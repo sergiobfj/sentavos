@@ -27,6 +27,9 @@ que, espalhada, passa a valer diferente em cada tela.
 
 import calendar
 import datetime as dt
+from decimal import Decimal
+
+from app.dominio.dinheiro import arredondar, centavos
 
 
 def ultimo_dia(ano: int, mes: int) -> int:
@@ -127,8 +130,8 @@ def competencia_da_parcela(compra: dt.date, numero: int) -> dt.date:
     return dia_do_mes(ano, mes, compra.day)
 
 
-def dividir_em_parcelas(total: float, parcelas: int) -> list[float]:
-    """Divide o total em parcelas que somam EXATAMENTE o total.
+def parcelas_exatas(total: float | Decimal, parcelas: int) -> list[Decimal]:
+    """Divide o total em parcelas, em `Decimal`, que somam EXATAMENTE o total.
 
     A conta é feita em centavos inteiros porque float não fecha:
     `100 / 3 * 3` não dá 100. O que sobra vai na PRIMEIRA parcela —
@@ -136,10 +139,20 @@ def dividir_em_parcelas(total: float, parcelas: int) -> list[float]:
 
     Na primeira e não na última de propósito: é a que aparece no mês da compra,
     onde a pessoa ainda lembra quanto gastou e pode conferir contra o extrato.
+
+    O total vira centavos pela regra única (`centavos`, meio centavo para cima),
+    e não por `round(total * 100)`: este multiplicava em float (2,675 × 100 dá
+    267,4999…) e arredondava meio para o par. Para um total já ao centavo, que é
+    o que a entrada aceita, os dois dão o mesmo número.
     """
     if parcelas < 1:
         raise ValueError("Uma compra tem pelo menos uma parcela.")
 
-    centavos = round(total * 100)
-    base, resto = divmod(centavos, parcelas)
-    return [(base + resto) / 100] + [base / 100] * (parcelas - 1)
+    base, resto = divmod(centavos(total), parcelas)
+    return [Decimal(base + resto) / 100] + [Decimal(base) / 100] * (parcelas - 1)
+
+
+def dividir_em_parcelas(total: float | Decimal, parcelas: int) -> list[float]:
+    """As parcelas de `parcelas_exatas`, em `float` ao centavo: é o que se grava
+    no lançamento e o que a API devolve (`installment_amounts`)."""
+    return [arredondar(v) for v in parcelas_exatas(total, parcelas)]

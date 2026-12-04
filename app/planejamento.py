@@ -43,16 +43,18 @@ dívida de outubro.
 
 import datetime as dt
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Iterable, Protocol
 
 from sqlmodel import Session, SQLModel
 
 from app.cartao import avancar_meses, dia_do_mes, limites_do_mes
+from app.dominio.dinheiro import ao_centavo, arredondar, centavos, dec, soma_ao_centavo
 from app.dominio import tempo, classificacao
 from app.models import ExpenseClass
 from app.dominio.caixa import efeito_no_caixa
 from app.escopo import consulta
-from app.faturas import TOLERANCIA, totais
+from app.faturas import em_aberto, totais_exatos
 from app.models import (
     Asset,
     AssetClass,
@@ -89,6 +91,9 @@ def hoje() -> dt.date:
 
 Mes = tuple[int, int]
 
+# Certeza de um compromisso com `confirmed=False`: fica fora da sobra confirmada.
+ESTIMADO = "estimado"
+
 
 def indice(m: Mes) -> int:
     return m[0] * 12 + m[1] - 1
@@ -118,6 +123,14 @@ def saldo_desatualizado(saldo: Mes, alvo: Mes, agora: dt.date) -> bool:
 
 def somar_meses(m: Mes, n: int) -> Mes:
     return avancar_meses(m[0], m[1], n)
+
+
+# Dinheiro aqui segue a política única (app/dominio/dinheiro.py): cada valor
+# persistido entra ao centavo, a conta do mês corre em Decimal, comparação é em
+# centavos inteiros e a saída é float ao centavo. Os campos float dos modelos
+# de resposta (PlanoItem.remaining, _Reserva.valor...) guardam sempre um valor
+# já ao centavo, então `dec()` deles é exato.
+ZERO = Decimal(0)
 
 
 # ---------------------------------------------------------------------------
@@ -210,12 +223,12 @@ class EstadoCompromissos:
         return self.pagos.get((cid, numero)) or self.recebidos.get((cid, numero))
 
     def reservado(self, cid: int, numero: int) -> float:
-        """Quanto das reservas não liberadas aponta pra esta ocorrência."""
-        return sum(
+        """Quanto das reservas não liberadas aponta pra esta ocorrência (ao centavo)."""
+        return arredondar(soma_ao_centavo(
             p.amount
             for p in self.reservas
             if p.commitment_id == cid and p.commitment_no == numero and p.released_on is None
-        )
+        ))
 
 
 def carregar_estado(
@@ -383,13 +396,13 @@ def ler_compromisso(
             OccurrenceRead(
                 number=numero,
                 due_date=venc,
-                amount=round(c.amount, 2),
+                amount=arredondar(c.amount),
                 status=st,
                 label=rotulo(c, numero),
                 transaction_id=tx.id if tx else (previsto.id if previsto else None),
-                paid_amount=tx.amount_paid if tx else None,
+                paid_amount=arredondar(tx.amount_paid) if tx and tx.amount_paid is not None else None,
                 paid_date=tx.date if tx else (previsto.date if previsto else None),
-                provisioned=round(estado.reservado(c.id, numero), 2) if st in EM_ABERTO else 0.0,
+                provisioned=estado.reservado(c.id, numero) if st in EM_ABERTO else 0.0,
                 skip_note=dispensa.note if dispensa else None,
                 abated_on=dispensa.abated_on if dispensa else None,
                 matched=(c.id, numero) in estado.recebidos or previsto is not None,
@@ -411,9 +424,14 @@ def ler_compromisso(
 
     tipo = CategoryType(categoria.type) if categoria else CategoryType.EXPENSE
     base = dict(
-        **c.model_dump(exclude={"id", "user_id", "created_at", "cancelled_on"}),
+        **c.model_dump(exclude={"id", "user_id", "created_at", "cancelled_on",
+                                "amount", "total_amount", "down_payment"}),
         id=c.id,
         cancelled_on=c.cancelled_on,
+        # O valor registrado sai ao centavo, como em toda resposta (regra 5).
+        amount=arredondar(c.amount),
+        total_amount=None if c.total_amount is None else arredondar(c.total_amount),
+        down_payment=None if c.down_payment is None else arredondar(c.down_payment),
         kind="parcelado" if finito else "recorrente",
         direction="entrada" if tipo == CategoryType.INCOME else "saida",
         category_name=categoria.name if categoria else "?",
@@ -424,10 +442,10 @@ def ler_compromisso(
         skipped_count=sum(1 for o in lista if o.status == OccurrenceStatus.DISPENSADA),
         abated_count=sum(1 for o in lista if o.status == OccurrenceStatus.ABATIDA),
         overdue_count=len(vencidas),
-        overdue_amount=round(sum(o.amount for o in vencidas), 2),
+        overdue_amount=arredondar(soma_ao_centavo(o.amount for o in vencidas)),
         total_count=c.installments,
         remaining_count=len(abertas) if finito else None,
-        remaining_nominal=round(sum(o.amount for o in abertas), 2) if finito else None,
+        remaining_nominal=arredondar(soma_ao_centavo(o.amount for o in abertas)) if finito else None,
         next=abertas[0] if abertas else None,
         paused_until=max(
             (o.due_date for o in lista
@@ -579,7 +597,7 @@ def contas_de_partida(
                 name=a.name,
                 asset_class=a.asset_class,
                 included=conta_entra(a),
-                value=round(s.value, 2) if s else 0.0,
+                value=arredondar(s.value) if s else 0.0,
                 as_of=f"{s.year}-{s.month:02d}" if s else None,
                 observed_on=s.observed_on if s else None,
                 stale=bool(s) and saldo_desatualizado((s.year, s.month), m0, agora),
@@ -631,6 +649,7 @@ def aviso_do_saldo(
         return aviso
 
     movimentos: list[MovimentoDepois] = []
+    entradas = saidas = investimentos = ZERO
     tipos = {c.id: c.type for c in session.exec(consulta(Category, dono)).all()}
     for t in session.exec(
         consulta(Transaction, dono).where(
@@ -640,18 +659,18 @@ def aviso_do_saldo(
         )
     ).all():
         tipo = CategoryType(tipos.get(t.category_id, CategoryType.EXPENSE))
-        valor = float(t.amount_paid or 0.0)
+        valor = arredondar(t.amount_paid or 0.0)
         if tipo == CategoryType.INCOME:
-            aviso.entradas += valor
+            entradas += dec(valor)
             movimentos.append(MovimentoDepois(date=t.date, description=t.description, amount=valor, tipo="entrada"))
         elif tipo == CategoryType.INVESTMENT:
             # Pode ser transferência entre duas contas suas. Fica à parte.
-            aviso.investimentos += valor
+            investimentos += dec(valor)
             movimentos.append(MovimentoDepois(date=t.date, description=t.description, amount=valor, tipo="investimento"))
         elif efeito_no_caixa(tipo, t.payment_method, valor) != 0:
             # A regra do caixa (dominio/caixa.py): compra no cartão não sai da
             # conta agora; sai quando a fatura é paga.
-            aviso.saidas += valor
+            saidas += dec(valor)
             movimentos.append(MovimentoDepois(date=t.date, description=t.description, amount=valor, tipo="saida"))
 
     for p in session.exec(
@@ -659,15 +678,16 @@ def aviso_do_saldo(
             InvoicePayment.date > desde, InvoicePayment.date <= agora
         )
     ).all():
-        aviso.saidas += p.amount
-        movimentos.append(MovimentoDepois(date=p.date, description="Pagamento de fatura", amount=p.amount, tipo="fatura"))
+        valor = arredondar(p.amount)
+        saidas += dec(valor)
+        movimentos.append(MovimentoDepois(date=p.date, description="Pagamento de fatura", amount=valor, tipo="fatura"))
 
     movimentos.sort(key=lambda m: (m.date, m.description), reverse=True)
     aviso.quantidade = len(movimentos)
     aviso.movimentos = movimentos[:12]
-    aviso.entradas = round(aviso.entradas, 2)
-    aviso.saidas = round(aviso.saidas, 2)
-    aviso.investimentos = round(aviso.investimentos, 2)
+    aviso.entradas = arredondar(entradas)
+    aviso.saidas = arredondar(saidas)
+    aviso.investimentos = arredondar(investimentos)
     return aviso
 
 
@@ -694,6 +714,7 @@ def _aviso_das_contas(
     rotulo = {"entrada": "entrada", "saida": "saida", "fatura": "fatura", "aporte": "investimento",
               "resgate": "investimento"}
     movimentos: list[MovimentoDepois] = []
+    entradas = saidas = investimentos = ZERO  # Movimento.valor já vem ao centavo
     for m in dominio_contas.movimentos(session, dono, None, aviso.desde):
         if not (dominio_contas.depois(m.data, m.ocorrido_em, desde)
                 or dominio_contas.ordem_ambigua(m, desde)):
@@ -702,18 +723,18 @@ def _aviso_das_contas(
             continue
         tipo = rotulo.get(m.tipo, "saida")
         if tipo == "entrada":
-            aviso.entradas += m.valor
+            entradas += dec(m.valor)
         elif tipo == "investimento":
-            aviso.investimentos += -m.valor
+            investimentos -= dec(m.valor)
         else:
-            aviso.saidas += -m.valor
+            saidas -= dec(m.valor)
         movimentos.append(MovimentoDepois(date=m.data, description=m.descricao, amount=abs(m.valor), tipo=tipo))
     movimentos.sort(key=lambda m: (m.date, m.description), reverse=True)
     aviso.quantidade = len(movimentos)
     aviso.movimentos = movimentos[:12]
-    aviso.entradas = round(aviso.entradas, 2)
-    aviso.saidas = round(aviso.saidas, 2)
-    aviso.investimentos = round(aviso.investimentos, 2)
+    aviso.entradas = arredondar(entradas)
+    aviso.saidas = arredondar(saidas)
+    aviso.investimentos = arredondar(investimentos)
     return aviso
 
 
@@ -755,6 +776,47 @@ class PlanoItem(SQLModel):
     scenario_item_id: int | None = None
 
 
+class ItemAConferir(SQLModel):
+    """Um item estimado (compromisso com `confirmed=False`) e o efeito dele na
+    sobra: entrada soma, saída subtrai. Fica fora da sobra confirmada."""
+
+    key: str
+    description: str
+    date: dt.date
+    year: int
+    month: int
+    direction: str  # entrada | saida
+    amount: float
+    status: str
+
+
+class LinhaSobra(SQLModel):
+    key: str  # opening | income | redemptions | expense | invest | reserved
+    label: str
+    amount: float | None  # já com sinal: o que soma é positivo, o que desconta é negativo
+
+
+class ConferenciaFora(SQLModel):
+    count: int = 0
+    amount: float = 0
+
+
+class SobraDoMes(SQLModel):
+    year: int
+    month: int
+    confirmed: float | None
+    pending_impact: float
+    estimated: float | None
+    # `lines` somam `confirmed`; `pending_items` + `pending_reserved` somam
+    # `pending_impact`; confirmed + pending_impact = estimated.
+    lines: list[LinhaSobra] = []
+    pending_items: list[ItemAConferir] = []
+    pending_reserved: float = 0
+    review_outside: ConferenciaFora = ConferenciaFora()
+    partial: bool = False
+    reasons: list[str] = []
+
+
 class PlanoReserva(SQLModel):
     key: str
     source: str  # reserva | aporte | cenario
@@ -781,6 +843,9 @@ class PlanoMes(SQLModel):
     expense: float = 0
     projected: float = 0
     reserved: float = 0
+    # Parte de `reserved`: os aportes previstos do mês ("a investir"). Calculado
+    # aqui uma vez; a sobra, o Meu mês e os próximos meses leem este número.
+    invest: float = 0
     available: float = 0
     # Das saídas: quanto é de cada grau de certeza e de cada origem.
     by_certainty: dict[str, float] = {}
@@ -790,6 +855,21 @@ class PlanoMes(SQLModel):
     still_needed: float = 0
     items: list[PlanoItem] = []
     reserves: list[PlanoReserva] = []
+    # Sobra confirmada: a mesma conta de `available`, só com os itens de
+    # certeza "confirmado" (hipótese de cenário é premissa do cenário e entra;
+    # "estimado" não entra). O saldo corre separado desde o mês corrente.
+    confirmed_opening: float = 0
+    confirmed_income: float = 0
+    confirmed_redemptions: float = 0  # parte de `confirmed_income`: resgates previstos
+    confirmed_expense: float = 0
+    confirmed_reserved: float = 0
+    confirmed_available: float = 0
+    # Impacto a conferir = available − confirmed_available. São os itens
+    # estimados desde o mês corrente (o saldo leva os anteriores adiante) e a
+    # reserva que já cobre algum deles.
+    pending_items: list[ItemAConferir] = []
+    pending_reserved: float = 0
+    pending_impact: float = 0
 
 
 class PlanoResposta(SQLModel):
@@ -798,6 +878,9 @@ class PlanoResposta(SQLModel):
     scenario_name: str | None = None
     accounts: list[ContaPlanejamento] = []
     balance_warning: AvisoSaldo = AvisoSaldo()
+    # Só nas rotas do mês (planning/month e simulate): a sobra do mês pedido,
+    # o mesmo objeto que o Meu mês recebe. Ver app/dominio/sobra.py.
+    sobra: SobraDoMes | None = None
     months: list[PlanoMes] = []
 
 
@@ -860,25 +943,26 @@ def planejar(
         return m0 if indice(mes_de(data)) < indice(m0) else mes_de(data)
 
     # ---------- Cartão: o restante de cada fatura, no mês do vencimento ----------
-    agregados = totais(session, dono)
+    # Em Decimal, os mesmos números da tela da fatura (faturas.totais_exatos).
+    agregados = totais_exatos(session, dono)
     nomes = {c.id: c.name for c in session.exec(consulta(Card, dono)).all()}
     for f in session.exec(consulta(Invoice, dono)).all():
-        total, pago, _ = agregados.get(f.id, (0.0, 0.0, 0))
+        total, pago, _ = agregados.get(f.id, (ZERO, ZERO, 0))
         if total is None:
             continue
         if dono.operations_start and inicio_m0 >= dono.operations_start and f.due_date < dono.operations_start:
             continue
-        restante = max(total - pago, 0.0)
+        restante = em_aberto(total, pago)
         ref = (f.year, f.month)
         if indice(ref) > indice(ate):
             continue
-        if restante <= TOLERANCIA:
+        if centavos(restante) == 0:
             # Paga: só aparece se for do período, como contexto ("a de outubro
             # já foi"). Não conta em nada.
-            if indice(ref) < indice(m0) or total <= TOLERANCIA:
+            if indice(ref) < indice(m0) or centavos(total) <= 0:
                 continue
             situacao = "pago"
-            restante = 0.0
+            restante = ZERO
         else:
             situacao = "vencido" if not f.due_unknown and f.due_date < agora else "pendente"
         m = m0 if indice(ref) < indice(m0) else ref
@@ -892,8 +976,8 @@ def planejar(
                 date=f.due_date,
                 year=m[0],
                 month=m[1],
-                amount=round(total, 2),
-                remaining=round(restante, 2),
+                amount=arredondar(total),
+                remaining=arredondar(restante),
                 certainty="confirmado",
                 status=situacao,
                 icon="💳",
@@ -924,11 +1008,11 @@ def planejar(
                 if indice(mes_de(venc)) < indice(m0):
                     continue
                 tx = estado.baixa(c.id, numero)
-                situacao, restante = "pago", 0.0
+                situacao, restante = "pago", ZERO
                 transacao = tx.id
             else:
                 situacao = "vencido" if st == OccurrenceStatus.VENCIDA else "pendente"
-                restante = c.amount
+                restante = ao_centavo(c.amount)
                 transacao = None
             m = mes_do_plano(venc)
             itens.append(
@@ -943,8 +1027,8 @@ def planejar(
                     date=venc,
                     year=m[0],
                     month=m[1],
-                    amount=round(c.amount, 2),
-                    remaining=round(restante, 2),
+                    amount=arredondar(c.amount),
+                    remaining=arredondar(restante),
                     certainty="confirmado" if c.confirmed else "estimado",
                     status=situacao,
                     label=rotulo(c, numero),
@@ -971,12 +1055,12 @@ def planejar(
             # Crédito só afeta caixa através da fatura. Sem vínculo não
             # inventamos um vencimento nem uma saída à vista.
             continue
-        valor = float(t.amount_planned or 0.0)
-        if abs(valor) <= TOLERANCIA:
+        valor = arredondar(t.amount_planned or 0.0)
+        if centavos(valor) == 0:
             continue
         cat = categorias.get(t.category_id)
         tipo = CategoryType(cat.type) if cat else CategoryType.EXPENSE
-        if tipo == CategoryType.INVESTMENT and valor > 0:
+        if tipo == CategoryType.INVESTMENT and centavos(valor) > 0:
             # Guardar dinheiro: sai do disponível, não do saldo nem do
             # patrimônio — pode ser só uma transferência pra caixinha.
             reservas.append(
@@ -1006,8 +1090,8 @@ def planejar(
                 date=t.date,
                 year=t.date.year,
                 month=t.date.month,
-                amount=round(valor, 2),
-                remaining=round(valor, 2),
+                amount=valor,
+                remaining=valor,
                 certainty="confirmado",
                 status="vencido" if not t.due_unknown and t.date < agora else "pendente",
                 due_unknown=t.due_unknown,
@@ -1026,13 +1110,13 @@ def planejar(
         m = mes_do_plano(p.date)
         if p.type == InvestmentMovementType.CONTRIBUTION:
             reservas.append(_Reserva(chave=f"investimento:{p.id}", origem="aporte",
-                descricao=p.description or "Aporte previsto", valor=p.amount,
+                descricao=p.description or "Aporte previsto", valor=arredondar(p.amount),
                 certeza="confirmado", inicio=m))
         else:
             itens.append(PlanoItem(key=f"investimento:{p.id}", source="investimento",
                 category_type=CategoryType.INVESTMENT, direction="entrada",
                 description=p.description or "Resgate previsto", date=p.date, year=m[0], month=m[1],
-                amount=p.amount, remaining=p.amount, certainty="confirmado",
+                amount=arredondar(p.amount), remaining=arredondar(p.amount), certainty="confirmado",
                 status="vencido" if p.date < agora else "pendente"))
 
     # ---------- Reservas ----------
@@ -1058,15 +1142,15 @@ def planejar(
             if target is not None:
                 alvo = f"fatura:{target.id}"
                 alvo_rotulo = "Fatura do cartão"
-                total, pago, _ = agregados.get(target.id, (None, 0, 0))
-                if total is not None and total - pago <= TOLERANCIA:
+                total, pago, _ = agregados.get(target.id, (None, ZERO, 0))
+                if total is not None and centavos(em_aberto(total, pago)) == 0:
                     payments = session.exec(consulta(InvoicePayment, dono).where(InvoicePayment.invoice_id == target.id)).all()
                     if target.reset_on:
                         payments = [payment for payment in payments if payment.date >= target.reset_on]
                     if payments:
                         fim = mes_de(max(payment.date for payment in payments))
         if alvo in por_chave and indice(inicio) <= indice((por_chave[alvo].year, por_chave[alvo].month)):
-            por_chave[alvo].provisioned = round(por_chave[alvo].provisioned + p.amount, 2)
+            por_chave[alvo].provisioned = arredondar(dec(por_chave[alvo].provisioned) + ao_centavo(p.amount))
         c = compromissos_por_id.get(p.commitment_id) if p.commitment_id is not None else None
         if c is not None and p.commitment_no is not None and existe(c, p.commitment_no):
             numero = p.commitment_no
@@ -1088,7 +1172,7 @@ def planejar(
                 ) <= indice(m_alvo)
                 # Cobre o item se ainda estava separada no mês dele.
                 if item is not None and indice(inicio) <= indice(m_alvo) and not liberada_antes:
-                    item.provisioned = round(item.provisioned + p.amount, 2)
+                    item.provisioned = arredondar(dec(item.provisioned) + ao_centavo(p.amount))
             # Dispensada ou cancelada: a reserva não tem mais pra onde ir, e
             # continua separada até o dono liberá-la — o app não decide por ele
             # que aquele dinheiro voltou a ser livre.
@@ -1097,7 +1181,7 @@ def planejar(
                 chave=f"reserva:{p.id}",
                 origem="reserva",
                 descricao=p.description,
-                valor=p.amount,
+                valor=arredondar(p.amount),
                 certeza="confirmado",
                 inicio=inicio,
                 fim=fim,
@@ -1118,7 +1202,13 @@ def planejar(
         balance_warning=aviso_do_saldo(session, dono, contas, m0, agora),
     )
 
-    saldo = round(sum(c.value for c in contas if c.included and not c.stale), 2)
+    def soma(valores) -> Decimal:
+        """Soma exata de valores do plano (já ao centavo)."""
+        return soma_ao_centavo(valores)
+
+    saldo = soma(c.value for c in contas if c.included and not c.stale)
+    saldo_confirmado = saldo
+    a_conferir: list[ItemAConferir] = []
     meses = []
     m = m0
     while indice(m) <= indice(ate):
@@ -1126,33 +1216,58 @@ def planejar(
             (i for i in itens if (i.year, i.month) == m),
             key=lambda i: (i.status == "pago", i.date, i.direction != "entrada", i.description),
         )
-        entradas = sum(i.remaining for i in do_mes if i.direction == "entrada")
+        entradas = soma(i.remaining for i in do_mes if i.direction == "entrada")
         saidas_itens = [i for i in do_mes if i.direction == "saida"]
-        saidas = sum(i.remaining for i in saidas_itens)
-        grupos = {"fixed": 0.0, "variable": 0.0, "unclassified": 0.0, "invoices": 0.0}
+        saidas = soma(i.remaining for i in saidas_itens)
+        grupos = {"fixed": ZERO, "variable": ZERO, "unclassified": ZERO, "invoices": ZERO}
         for item in saidas_itens:
             chave = "invoices" if item.source == "cartao" else (item.expense_class.value if item.expense_class else "unclassified")
-            grupos[chave] += item.remaining
+            grupos[chave] += dec(item.remaining)
 
-        por_certeza = {"confirmado": 0.0, "estimado": 0.0, "hipotetico": 0.0}
-        por_origem = {"cartao": 0.0, "parcelado": 0.0, "recorrente": 0.0, "previsto": 0.0, "cenario": 0.0}
-        vencido = provisionado = ainda = 0.0
+        por_certeza = {"confirmado": ZERO, "estimado": ZERO, "hipotetico": ZERO}
+        por_origem = {"cartao": ZERO, "parcelado": ZERO, "recorrente": ZERO, "previsto": ZERO, "cenario": ZERO}
+        vencido = provisionado = ainda = ZERO
         for i in saidas_itens:
-            por_certeza[i.certainty] = por_certeza.get(i.certainty, 0.0) + i.remaining
-            por_origem[i.source] = por_origem.get(i.source, 0.0) + i.remaining
+            resta = dec(i.remaining)
+            por_certeza[i.certainty] = por_certeza.get(i.certainty, ZERO) + resta
+            por_origem[i.source] = por_origem.get(i.source, ZERO) + resta
             if i.status == "vencido":
-                vencido += i.remaining
-            coberto = min(i.provisioned, i.remaining)
+                vencido += resta
+            coberto = min(dec(i.provisioned), resta)
             provisionado += coberto
-            ainda += i.remaining - coberto
+            ainda += resta - coberto
 
-        ativas = [r for r in reservas if r.ativa_em(m) and abs(r.valor) > TOLERANCIA]
-        reservado = sum(r.valor for r in ativas)
+        ativas = [r for r in reservas if r.ativa_em(m) and centavos(r.valor) != 0]
+        reservado = soma(r.valor for r in ativas)
         # Destinação e obrigação representam o mesmo dinheiro. Só a reserva
         # sem saída já contada neste mês reduz novamente a projeção.
-        chaves_de_saida = {i.key for i in saidas_itens if i.remaining > TOLERANCIA}
-        reserva_extra = sum(r.valor for r in ativas if r.alvo not in chaves_de_saida)
+        chaves_de_saida = {i.key for i in saidas_itens if centavos(i.remaining) > 0}
+        reserva_extra = soma(r.valor for r in ativas if r.alvo not in chaves_de_saida)
         projetado = saldo + entradas - saidas
+
+        # A mesma conta só com o confirmado. A regra da reserva é a mesma: ela
+        # só deixa de descontar quando a saída que cobre está na conta — e, na
+        # visão confirmada, uma saída estimada não está.
+        confirmados = [i for i in do_mes if i.certainty != ESTIMADO]
+        entradas_conf = soma(i.remaining for i in confirmados if i.direction == "entrada")
+        resgates_conf = soma(i.remaining for i in confirmados if i.direction == "entrada"
+                             and i.category_type == CategoryType.INVESTMENT)
+        saidas_conf_itens = [i for i in confirmados if i.direction == "saida"]
+        saidas_conf = soma(i.remaining for i in saidas_conf_itens)
+        chaves_conf = {i.key for i in saidas_conf_itens if centavos(i.remaining) > 0}
+        reserva_conf = soma(r.valor for r in ativas if r.alvo not in chaves_conf)
+        projetado_conf = saldo_confirmado + entradas_conf - saidas_conf
+        for i in do_mes:
+            if i.certainty == ESTIMADO and centavos(i.remaining) > 0:
+                a_conferir.append(ItemAConferir(
+                    key=i.key, description=i.description, date=i.date, year=i.year, month=i.month,
+                    direction=i.direction, status=i.status,
+                    amount=arredondar(i.remaining if i.direction == "entrada" else -i.remaining),
+                ))
+        # As três sobras saem das mesmas parcelas exatas: confirmada + impacto
+        # a conferir = estimada, ao centavo, sem arredondamento no meio.
+        disponivel = projetado - reserva_extra
+        disponivel_conf = projetado_conf - reserva_conf
 
         meses.append(
             PlanoMes(
@@ -1160,25 +1275,35 @@ def planejar(
                 month=m[1],
                 is_current=m == m0,
                 opening_source="saldos" if m == m0 else "projecao",
-                opening=round(saldo, 2),
-                income=round(entradas, 2),
-                expense=round(saidas, 2),
-                expense_groups={k: round(v, 2) for k, v in grupos.items()},
-                projected=round(projetado, 2),
-                reserved=round(reservado, 2),
-                available=round(projetado - reserva_extra, 2),
-                by_certainty={k: round(v, 2) for k, v in por_certeza.items()},
-                by_source={k: round(v, 2) for k, v in por_origem.items()},
-                overdue=round(vencido, 2),
-                provisioned=round(provisionado, 2),
-                still_needed=round(ainda, 2),
+                opening=arredondar(saldo),
+                income=arredondar(entradas),
+                expense=arredondar(saidas),
+                expense_groups={k: arredondar(v) for k, v in grupos.items()},
+                projected=arredondar(projetado),
+                reserved=arredondar(reservado),
+                invest=arredondar(soma(r.valor for r in ativas if r.origem == "aporte")),
+                available=arredondar(disponivel),
+                confirmed_opening=arredondar(saldo_confirmado),
+                confirmed_income=arredondar(entradas_conf),
+                confirmed_redemptions=arredondar(resgates_conf),
+                confirmed_expense=arredondar(saidas_conf),
+                confirmed_reserved=arredondar(reserva_conf),
+                confirmed_available=arredondar(disponivel_conf),
+                pending_items=list(a_conferir),
+                pending_reserved=arredondar(reserva_conf - reserva_extra),
+                pending_impact=arredondar(disponivel - disponivel_conf),
+                by_certainty={k: arredondar(v) for k, v in por_certeza.items()},
+                by_source={k: arredondar(v) for k, v in por_origem.items()},
+                overdue=arredondar(vencido),
+                provisioned=arredondar(provisionado),
+                still_needed=arredondar(ainda),
                 items=do_mes,
                 reserves=[
                     PlanoReserva(
                         key=r.chave,
                         source=r.origem,
                         description=r.descricao,
-                        amount=round(r.valor, 2),
+                        amount=arredondar(r.valor),
                         certainty=r.certeza,
                         since=r.inicio,
                         target_key=r.alvo,
@@ -1191,6 +1316,7 @@ def planejar(
             )
         )
         saldo = projetado
+        saldo_confirmado = projetado_conf
         m = somar_meses(m, 1)
 
     resposta.months = meses
@@ -1220,14 +1346,14 @@ def _aplicar_hipoteses(
             alvo = por_chave.get(h.ref)
             if alvo is not None and alvo.status != "pago":
                 alvo.original_amount = alvo.amount
-                alvo.amount = round(h.amount, 2)
-                alvo.remaining = round(max(h.amount, 0.0), 2)
+                alvo.amount = arredondar(h.amount)
+                alvo.remaining = arredondar(max(ao_centavo(h.amount), ZERO))
                 alvo.scenario_item_id = hid
                 continue
             r = reservas_por_chave.get(h.ref)
             if r is not None:
                 r.original = r.valor
-                r.valor = h.amount
+                r.valor = arredondar(h.amount)
             continue
 
         kind = ScenarioItemKind(h.kind)
@@ -1242,7 +1368,7 @@ def _aplicar_hipoteses(
                         chave=f"{chave_h}:{k + 1}",
                         origem="cenario",
                         descricao=h.description,
-                        valor=h.amount,
+                        valor=arredondar(h.amount),
                         certeza="hipotetico",
                         inicio=m,
                     )
@@ -1259,8 +1385,8 @@ def _aplicar_hipoteses(
                     date=data,
                     year=ano,
                     month=mes,
-                    amount=round(h.amount, 2),
-                    remaining=round(h.amount, 2),
+                    amount=arredondar(h.amount),
+                    remaining=arredondar(h.amount),
                     certainty="hipotetico",
                     status="pendente",
                     label=f"{k + 1}/{repeticoes}" if repeticoes > 1 else None,

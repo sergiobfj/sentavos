@@ -215,7 +215,8 @@ def test_comparacao_base_e_cenario(m):
     assert corpo["base"]["available"] == 1000.0
     assert corpo["scenario"]["available"] == 500.0
     # Guardar não é gastar: o saldo projetado é o mesmo, muda o disponível.
-    assert corpo["diff"] == {"projected": 0.0, "expense": 0.0, "income": 0.0, "reserved": 500.0, "available": -500.0}
+    assert corpo["diff"] == {"projected": 0.0, "expense": 0.0, "income": 0.0, "reserved": 500.0, "available": -500.0,
+                             "confirmed_available": -500.0}
 
 
 def test_mes_vazio(m):

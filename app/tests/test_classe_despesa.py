@@ -20,7 +20,11 @@ def test_lancamento_antigo_fica_sem_classificacao_e_pode_ser_corrigido(client):
     assert client.get("/transactions?year=2026&month=10").json()[0]["effective_expense_class"] == "variable"
 
 
-def test_compromisso_sugere_fixa_mas_baixa_permite_excecao(client):
+def test_compromisso_sugere_fixa_mas_baixa_permite_excecao(client, monkeypatch):
+    # Relógio fixo no dia do pagamento. Escrito em 11/2026 com o relógio solto,
+    # o teste passou a falhar em 01/12/2026: o plano de novembro virou passado
+    # ("O planejamento começa no mês atual"). Envelhecimento do teste, não da regra.
+    monkeypatch.setattr("app.planejamento.hoje", lambda: dt.date(2026, 11, 12))
     m = Montagem(client)
     categoria = m.categoria("Transporte")
     compromisso = m.compromisso(categoria, 120, dt.date(2026, 11, 12), descricao="Mensalidade")

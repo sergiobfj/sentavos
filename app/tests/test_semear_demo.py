@@ -1,13 +1,38 @@
 """O demo público continua coerente com as regras: o que ele mostra no mês
 corrente é o que o app diria de uma conta de verdade com os mesmos dados.
 
-Roda o gerador de verdade (sem subprocess) num SQLite de teste. O "hoje" é o
-do Brasil nos dois lados (gerador e app), então o teste não depende do fuso de
-quem roda.
+Roda o gerador de verdade (sem subprocess) num SQLite de teste, com o relógio
+FIXO num dia 20 (gerador e app leem o mesmo `tempo.hoje_local`).
+
+Por que fixo: o gerador põe o aporte no dia 6 e o resgate no dia 8 do mês
+corrente, limitados a hoje, e o saldo do ativo observado hoje. Nos dias 1 a 8
+o movimento cai no MESMO dia da observação, e a regra "mesmo dia é ambíguo"
+(app/dominio/investimentos.py) deixa o rendimento "não apurado" — com razão:
+sem hora, não dá para saber se o saldo já inclui o movimento. No dia 1 nem
+existe dia anterior no mês. Com o relógio solto, o teste falhava na primeira
+semana de cada mês (visto em 02 e 03/12/2026). Efeito real, achado G.3 da
+auditoria de 02/12/2026: o demo semeado nos dias 1 a 8 mostra o rendimento do
+mês como "não apurado".
 """
 
-from app.dominio.tempo import hoje_local
+import datetime as dt
+
+import pytest
+
+from app.dominio import tempo
 from scripts.semear_demo import semear
+
+HOJE = dt.date(2026, 11, 20)
+
+
+@pytest.fixture(autouse=True)
+def relogio(monkeypatch):
+    monkeypatch.setattr("app.dominio.tempo.hoje_local", lambda: HOJE)
+    monkeypatch.setattr("scripts.semear_demo.hoje_local", lambda: HOJE)
+
+
+def hoje_local():
+    return tempo.hoje_local()
 
 
 def test_demo_mes_corrente(session, criar_usuario, cliente_de):

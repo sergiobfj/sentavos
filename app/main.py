@@ -2,12 +2,17 @@ from contextlib import asynccontextmanager
 import os
 import re
 import datetime as dt
+import math
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, SQLModel, func, select
 
 from app.auth import ConfiguracaoIncompleta, autenticar, exigir_escrita, require_user
+from app.dominio.dinheiro import somar
 from app.cartao import limites_do_mes as month_bounds
 from app.escopo import buscar, consulta, exigir
 from app import planejamento
@@ -18,7 +23,7 @@ from app.rotas_planejamento import router_planejamento
 from app.rotas_conferencia import router_conferencia
 from app.rotas_contas import router_contas
 from app.rotas_investimentos import router_investimentos
-from app.dominio import investimentos
+from app.dominio import investimentos, tempo
 from app.dominio.contas import conta_valida
 from app.dominio import natureza, patrimonio, classificacao
 from app.database import create_db_and_tables, get_session
@@ -48,6 +53,7 @@ from app.models import (
     InvestmentMovement,
     Finalidade,
     PaymentMethod,
+    Provision,
     Purchase,
     Transaction,
     TransactionCreate,
@@ -75,6 +81,25 @@ app = FastAPI(
     redoc_url="/redoc" if DOCS_ABERTOS else None,
     openapi_url="/openapi.json" if DOCS_ABERTOS else None,
 )
+
+
+def _sem_nao_finitos(valor):
+    """Infinity/NaN não existem em JSON: no 422 eles viram texto."""
+    if isinstance(valor, float) and not math.isfinite(valor):
+        return str(valor)
+    if isinstance(valor, dict):
+        return {k: _sem_nao_finitos(v) for k, v in valor.items()}
+    if isinstance(valor, (list, tuple)):
+        return [_sem_nao_finitos(v) for v in valor]
+    return valor
+
+
+@app.exception_handler(RequestValidationError)
+async def validacao_recusada(request, exc: RequestValidationError):
+    # O handler padrão devolve o valor recusado no corpo do 422. Quando o valor
+    # é Infinity/NaN, serializar a própria recusa estourava e virava 500.
+    erros = [{k: v for k, v in e.items() if k != "ctx"} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": _sem_nao_finitos(jsonable_encoder(erros))})
 
 # Ordem importa: o Starlette executa os middlewares na ordem inversa do
 # add_middleware. Registrando rate limit por último, ele roda primeiro — e é o
@@ -255,6 +280,17 @@ def delete_transaction(transaction_id: int, session: Session = Depends(get_sessi
     transaction = exigir(session, Transaction, transaction_id, dono, "Transação")
     _recusar_parcela(transaction, "excluir")
 
+    # Reserva presa a este lançamento: apagar dava IntegrityError (500) e, se
+    # passasse, deixaria a reserva sem alvo descontando do disponível.
+    reserva = session.exec(
+        consulta(Provision, dono).where(Provision.transaction_id == transaction.id)
+    ).first()
+    if reserva is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A reserva «{reserva.description}» está ligada a este lançamento. Remova a reserva antes de excluí-lo.",
+        )
+
     session.delete(transaction)
     session.commit()
 
@@ -271,6 +307,12 @@ def update_transaction(
     _recusar_parcela(transaction, "editar")
 
     update_data = transaction_data.model_dump(exclude_unset=True)
+
+    # Campos obrigatórios: nulo numa edição é engano, não "apagar" (gravar
+    # nulo aqui estourava 500 no banco).
+    for campo in ("date", "description", "category_id"):
+        if campo in update_data and update_data[campo] is None:
+            raise HTTPException(status_code=400, detail=f"O campo '{campo}' não pode ficar vazio.")
 
     if "category_id" in update_data:
         category = exigir(session, Category, update_data["category_id"], dono, "Categoria")
@@ -303,6 +345,17 @@ def update_transaction(
                     "categoria, mas não de tipo — desvincule antes."
                 ),
             )
+
+    # A baixa é o que diz que a ocorrência foi paga. Sem valor pago ela
+    # continuaria "paga" sem dinheiro ter saído — e sairia de "a pagar".
+    if transaction.commitment_id is not None and "amount_paid" in update_data and update_data["amount_paid"] is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Este lançamento é a baixa de um compromisso: ele não pode ficar sem valor pago. "
+                "Para desfazer o pagamento, exclua o lançamento — a parcela volta a ficar em aberto."
+            ),
+        )
 
     if "account_id" in update_data:
         update_data["account_id"] = conta_valida(
@@ -820,9 +873,11 @@ def get_budget_summary(
         items.append(item)
 
         total = totals[CategoryType(category.type).value]
-        total.budgeted += item.budgeted
-        total.planned += item.planned
-        total.paid += item.paid
+        # Ao centavo a cada passo: o acumulado em float vazava
+        # 0.30000000000000004 para o JSON do resumo.
+        total.budgeted = somar([total.budgeted, item.budgeted])
+        total.planned = somar([total.planned, item.planned])
+        total.paid = somar([total.paid, item.paid])
 
     # O bloco de caixa viaja junto com o de orçamento porque a tela de Início
     # já pede este resumo: uma rota separada seria uma ida a mais ao servidor
@@ -956,7 +1011,7 @@ def set_asset_snapshot(
     # O dia da leitura: o informado, ou hoje quando o saldo é do mês corrente.
     # Saldo de mês passado fica sem dia — vale "fim daquele mês". Patrimônio
     # não olha pra isto; o planejamento olha, pra saber o que já está dentro.
-    hoje = dt.date.today()
+    hoje = tempo.hoje_local()
     observado = snapshot.observed_on
     if observado is None and (snapshot.year, snapshot.month) == (hoje.year, hoje.month):
         observado = hoje

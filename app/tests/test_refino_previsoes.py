@@ -146,7 +146,7 @@ def test_valores_invalidos(base,amount):
     assert base[0].post("/investments/plans",json={"type":"contribution","date":"2026-10-20","amount":amount}).status_code==422
 
 
-def test_saldo_observado_do_ativo_nao_vira_prejuizo_apos_confirmacao(base):
+def test_saldo_observado_do_ativo_nao_vira_prejuizo_apos_confirmacao(base, monkeypatch):
     c,_,_,_,_,asset=base
     for month in (9,10):
         assert c.put("/assets/snapshots",json={"asset_id":asset,"year":2026,"month":month,"value":1000}).status_code==200
@@ -156,6 +156,16 @@ def test_saldo_observado_do_ativo_nao_vira_prejuizo_apos_confirmacao(base):
     assert r["yield_amount"] is None and r["yield_status"]=="nao_apurado"
     # A posição só muda quando o usuário informa o saldo observado.
     assert r["total"]==1000
+    # O saldo novo é lido no dia SEGUINTE ao aporte. Escrito em 20/10/2026 com a
+    # leitura no mesmo dia, o teste passou a falhar em 23/10 (0e16503), quando
+    # entrou a regra "mesmo dia é ambíguo" (app/dominio/investimentos.py): sem
+    # hora, não dá pra saber se a leitura de 20/10 já inclui o aporte de 20/10.
+    # A regra é a correta; o teste é que descrevia um caso que ela recusa.
+    amanha = NOW + dt.timedelta(days=1)
+    monkeypatch.setattr("app.planejamento.hoje", lambda: amanha.date())
+    monkeypatch.setattr("app.dominio.tempo.agora", lambda: amanha)
+    monkeypatch.setattr("app.dominio.tempo.hoje_local", lambda: amanha.date())
+    monkeypatch.setattr("app.dominio.contas.agora", lambda: amanha)
     assert c.put("/assets/snapshots",json={"asset_id":asset,"year":2026,"month":10,"value":1405}).status_code==200
     r=c.get("/investments/summary?year=2026&month=10").json()
     assert r["yield_status"]=="apurado" and r["yield_amount"]==5

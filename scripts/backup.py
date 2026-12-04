@@ -114,9 +114,16 @@ def copiar(conexao, email: str) -> dict:
     return dados
 
 
+# Onde os backups ficam. É um nome de módulo, e não uma conta dentro de
+# `gravar`, para que a suíte de testes possa apontá-lo para um diretório
+# temporário (conftest): testes não gravam em `backups/` do repositório.
+PASTA_DOS_BACKUPS = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backups"
+)
+
+
 def gravar(dados: dict, rotulo: str) -> str:
-    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    pasta = os.path.join(raiz, "backups")
+    pasta = PASTA_DOS_BACKUPS
     os.makedirs(pasta, exist_ok=True)
     marca = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     caminho = os.path.join(pasta, f"{rotulo}-{marca}.json")

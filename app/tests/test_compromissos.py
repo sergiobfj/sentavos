@@ -67,8 +67,10 @@ def test_primeira_parcela_e_virada_de_ano(m):
     assert item(janeiro, f"compromisso:{c['id']}:3")["label"] == "3/48"
 
 
-def test_baixa_avanca_de_1_48_para_2_48(m):
+def test_baixa_avanca_de_1_48_para_2_48(m, monkeypatch):
     c = _financiamento(m)
+    # A baixa é dinheiro que já saiu: registrada no dia do pagamento, não antes.
+    monkeypatch.setattr("app.planejamento.hoje", lambda: D(2026, 11, 9))
     r = m.pagar(c["id"], 1, data=D(2026, 11, 9))
     assert r.status_code == 200, r.text
     depois = r.json()
@@ -385,13 +387,14 @@ def test_baixa_nao_troca_de_tipo_pela_edicao(m):
     assert m.c.patch(f"/transactions/{tid}", json={"category_id": outra}).status_code == 200
 
 
-def test_entrada_recorrente_recebida_pela_baixa(m):
+def test_entrada_recorrente_recebida_pela_baixa(m, monkeypatch):
     salario = m.categoria("Salário", "income")
     c = m.compromisso(salario, 720.0, D(2026, 10, 15), descricao="Adiantamento", confirmed=False)
     assert c["direction"] == "entrada" and c["finalidade"] is None
     m.conta("Banco", 100.0, dia=HOJE)
     assert m.mes()["months"][0]["income"] == 720.0
 
+    monkeypatch.setattr("app.planejamento.hoje", lambda: D(2026, 10, 15))  # o dia em que entrou
     r = m.pagar(c["id"], 1, data=D(2026, 10, 15), valor=715.0)
     assert r.status_code == 200
     lancamento = m.c.get(f"/transactions/{r.json()['schedule'][0]['transaction_id']}").json()

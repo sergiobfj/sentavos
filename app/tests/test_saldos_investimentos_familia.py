@@ -201,7 +201,7 @@ def test_tres_compras_pessoais_uma_parcela_por_compra_sem_reduzir_caixa(caso):
     assert month(c)["money_now"] == 1214.71
 
 
-def test_script_responsabilidade_seco_idempotente_com_precondicao(caso, session, dono):
+def test_script_responsabilidade_seco_idempotente_com_precondicao(caso, session, dono, tmp_path):
     c, post, expense, _, _, _, _ = caso
     _, _, row = family(c, post, expense)
     original = session.get(Transaction, row["id"])
@@ -218,6 +218,8 @@ def test_script_responsabilidade_seco_idempotente_com_precondicao(caso, session,
         assert session.exec(select(AuditEvent).where(AuditEvent.action == "reconciliacao.outubro_2026")).first() is not None
     session.commit()
     assert applied["backup"] and original.finalidade == "pessoal"
+    # Backup de teste não vai para backups/ do repositório (conftest).
+    assert str(applied["backup"]).startswith(str(tmp_path))
     assert reconcile(session, dono, plan, apply=True)["changes"] == []
     original.note = "Divergência depois do plano"
     session.add(original)

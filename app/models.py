@@ -3,8 +3,18 @@ from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
+from pydantic import field_validator
 from sqlmodel import SQLModel, Field, UniqueConstraint
+
+from app.dominio.dinheiro import em_centavos
 from enum import Enum
+
+# Dinheiro no banco é NUMERIC(14,2) (migração 0017): o banco guarda centavos
+# exatos e arredonda meio-centavo para longe do zero, como `em_centavos`. No
+# Python o valor continua `float` (asdecimal=False): as contas do app não mudam
+# de tipo, só o armazenamento deixa de acumular fração de centavo. Taxas
+# (users.cdi_annual, assets.cdi_percent) não são dinheiro e continuam float.
+DINHEIRO = sa.Numeric(14, 2, asdecimal=False)
 
 
 # ---------- Usuário ----------
@@ -169,8 +179,8 @@ class TransactionBase(SQLModel):
     due_unknown: bool = False
     date: dt.date
     description: str
-    amount_planned: float | None = None
-    amount_paid: float | None = None
+    amount_planned: float | None = Field(default=None, sa_type=DINHEIRO)
+    amount_paid: float | None = Field(default=None, sa_type=DINHEIRO)
     note: str | None = None
     category_id: int = Field(foreign_key="categories.id")
     expense_class: ExpenseClass | None = Field(default=None, sa_type=_classe_despesa())
@@ -264,7 +274,10 @@ class Transaction(TransactionBase, table=True):
 
 
 class TransactionCreate(TransactionBase):
-    pass
+    @field_validator("amount_planned", "amount_paid")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
 
 class TransactionUpdate(SQLModel):
     due_unknown: bool | None = None
@@ -280,6 +293,11 @@ class TransactionUpdate(SQLModel):
     occurred_at: dt.datetime | None = None
     nature: TransactionNature | None = None
     expense_class: ExpenseClass | None = None
+
+    @field_validator("amount_planned", "amount_paid")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
 
 
 class TransactionRead(TransactionBase):
@@ -377,7 +395,7 @@ class PurchaseBase(SQLModel):
     # O valor CHEIO da compra. As parcelas saem daqui divididas em centavos
     # inteiros, e não o contrário: guardar o valor da parcela faria o total ser
     # uma multiplicação que não fecha (33,33 × 3 = 99,99).
-    total_amount: float
+    total_amount: float = Field(sa_type=DINHEIRO)
     installments: int = Field(default=1, ge=1, le=MAX_PARCELAS)
     # Quando a compra aconteceu de verdade. Diferente da competência do gasto
     # (que é a data de cada parcela) e da fatura que a cobra.
@@ -417,6 +435,11 @@ class Purchase(PurchaseBase, table=True):
 class PurchaseCreate(PurchaseBase):
     planned: bool = False
 
+    @field_validator("total_amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
+
 
 class PurchaseUpdate(SQLModel):
     planned: bool | None = None
@@ -436,6 +459,11 @@ class PurchaseUpdate(SQLModel):
     card_id: int | None = None
     purchase_date: dt.date | None = None
     finalidade: Finalidade | None = None
+
+    @field_validator("total_amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
 
 
 class Invoice(SQLModel, table=True):
@@ -482,7 +510,7 @@ class InvoiceCreate(InvoiceManual):
 
 class InvoicePaymentBase(SQLModel):
     date: dt.date
-    amount: float
+    amount: float = Field(sa_type=DINHEIRO)
     # Livre, e é o que guarda o rastro de uma reconciliação: quando um
     # lançamento antigo de "Fatura do cartão" vira pagamento, o que ele era
     # fica escrito aqui. Sem isso a operação apagaria a origem sem deixar marca.
@@ -518,7 +546,27 @@ class InvoicePayment(InvoicePaymentBase, table=True):
 
 
 class InvoicePaymentCreate(InvoicePaymentBase):
-    pass
+    # Identifica o PEDIDO, não o pagamento: o formulário gera um por abertura e
+    # o reenvia se a pessoa tentar de novo (duplo clique, rede que caiu depois
+    # do commit). O mesmo pedido não paga duas vezes. Opcional: sem ele, cada
+    # envio é um pagamento, como sempre foi — a trava da fatura continua
+    # impedindo passar do restante. Não é coluna: fica no rastro (audit_events).
+    pedido: str | None = None
+
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
+
+    @field_validator("pedido")
+    @classmethod
+    def pedido_valido(cls, v):
+        if v is None:
+            return None
+        v = v.strip()
+        if not 8 <= len(v) <= 64 or not all(c.isascii() and (c.isalnum() or c in "-_") for c in v):
+            raise ValueError("Pedido inválido: de 8 a 64 letras, números, '-' ou '_'.")
+        return v
 
 
 class InvoiceStatus(str, Enum):
@@ -612,10 +660,36 @@ class InvoiceStatementItem(SQLModel, table=True):
     finalidade: Finalidade
 
 
+class UnlinkedInvoiceItem(SQLModel):
+    """Lançamento cobrado nesta fatura sem a compra que o explicaria.
+
+    A API não cria isso (parcela nasce da compra, e `purchase_id`/`invoice_id`
+    não vêm no formulário de lançamento); só aparece por script ou edição direta
+    do banco. Entra no total — é dinheiro que a fatura cobra — e por isso é
+    mostrado à parte, em vez de sumir da composição.
+    """
+
+    transaction_id: int
+    date: dt.date
+    description: str
+    amount: float
+    planned: bool = False
+    category_id: int | None = None
+    category_name: str = "?"
+    finalidade: Finalidade | None = None
+    # "sem_compra": purchase_id nulo; "compra_nao_encontrada": aponta para uma
+    # compra que não existe (ou não é desta conta).
+    reason: str
+
+
 class InvoiceDetail(InvoiceRead):
     items: list[InvoiceItem] = []
     payments: list[InvoicePaymentRead] = []
     statement_items: list[StatementItemRead] = []
+    # Sempre vazio em dado íntegro. Quando não está, `items_total` já os inclui
+    # e a tela avisa que a composição tem lançamento sem compra.
+    unlinked_items: list[UnlinkedInvoiceItem] = []
+    unlinked_total: float = 0
     responsibility_totals: dict[str, float] = {}
     items_total: float = 0
     discrepancy: float | None = None
@@ -679,7 +753,7 @@ class BudgetBase(SQLModel):
     category_id: int = Field(foreign_key="categories.id")
     year: int = Field(ge=1900, le=2999)
     month: int = Field(ge=1, le=12)
-    amount: float
+    amount: float = Field(sa_type=DINHEIRO)
 
 class Budget(BudgetBase, table=True):
     __tablename__ = "budgets"
@@ -692,9 +766,18 @@ class Budget(BudgetBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
 
 class BudgetCreate(BudgetBase):
-    pass
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
 
 class BudgetUpdate(SQLModel):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     amount: float | None = None
 
 
@@ -874,7 +957,7 @@ class AssetSnapshotBase(SQLModel):
     asset_id: int = Field(foreign_key="assets.id")
     year: int = Field(ge=1900, le=2999)
     month: int = Field(ge=1, le=12)
-    value: float
+    value: float = Field(sa_type=DINHEIRO)
     # O dia em que o saldo foi lido no banco. O saldo continua sendo do MÊS
     # (Patrimônio não muda); o dia serve ao planejamento, que precisa saber se
     # um lançamento de 10/10 já está ou não dentro de um saldo "de outubro".
@@ -899,9 +982,18 @@ class AssetSnapshot(AssetSnapshotBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
 
 class AssetSnapshotCreate(AssetSnapshotBase):
-    pass
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("value")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
 
 class AssetSnapshotUpdate(SQLModel):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("value")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     value: float | None = None
 
 
@@ -1011,7 +1103,7 @@ class CommitmentBase(SQLModel):
     # O valor de CADA ocorrência. O total é consequência, não entrada: no
     # financiamento, 48 × 618,08 não é o principal (há juros, tarifa, seguro),
     # então "valor total" só existe como informação separada, abaixo.
-    amount: float
+    amount: float = Field(sa_type=DINHEIRO)
     # A primeira ocorrência. As seguintes andam `interval_months` por vez, no
     # mesmo dia — achatado no fim do mês curto, como o cartão.
     first_due: dt.date
@@ -1034,8 +1126,8 @@ class CommitmentBase(SQLModel):
     # "entrada R$ 7.000" ajudam a reconhecer o contrato; somá-los a qualquer
     # coisa duplicaria o que já está nas parcelas e no lançamento da entrada.
     institution: str | None = None
-    total_amount: float | None = None
-    down_payment: float | None = None
+    total_amount: float | None = Field(default=None, sa_type=DINHEIRO)
+    down_payment: float | None = Field(default=None, sa_type=DINHEIRO)
     # "Pix", "boleto", "débito automático". Texto e não enum: a pergunta é só
     # "como você costuma pagar isso", e a baixa sempre vira saída à vista.
     payment_hint: str | None = None
@@ -1069,10 +1161,19 @@ class Commitment(CommitmentBase, table=True):
 
 
 class CommitmentCreate(CommitmentBase):
-    pass
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount", "total_amount", "down_payment")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
 
 
 class CommitmentUpdate(SQLModel):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount", "total_amount", "down_payment")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     expense_class: ExpenseClass | None = None
     description: str | None = None
     category_id: int | None = None
@@ -1178,6 +1279,11 @@ class CommitmentDetail(CommitmentRead):
 
 
 class PagarOcorrencia(SQLModel):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     """A baixa: vira um lançamento realizado, já vinculado."""
 
     date: dt.date | None = None
@@ -1217,7 +1323,7 @@ class ProvisionBase(SQLModel):
     transaction_id: int | None = Field(default=None, sa_column=sa.Column(sa.Integer(), sa.ForeignKey("transactions.id", name="fk_provision_transaction"), nullable=True))
     invoice_id: int | None = Field(default=None, sa_column=sa.Column(sa.Integer(), sa.ForeignKey("invoices.id", name="fk_provision_invoice"), nullable=True))
     description: str
-    amount: float
+    amount: float = Field(sa_type=DINHEIRO)
     # Desde quando o dinheiro está separado. Antes disso ele era livre.
     created_on: dt.date
     # Opcional: a ocorrência pra qual o dinheiro foi separado ("a parcela de
@@ -1252,6 +1358,11 @@ class Provision(ProvisionBase, table=True):
 
 
 class ProvisionCreate(SQLModel):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     description: str | None = None
     amount: float
     # Sem data, hoje.
@@ -1263,6 +1374,11 @@ class ProvisionCreate(SQLModel):
 
 
 class ProvisionUpdate(SQLModel):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     description: str | None = None
     amount: float | None = None
     created_on: dt.date | None = None
@@ -1320,7 +1436,7 @@ class Scenario(SQLModel, table=True):
 class ScenarioItemBase(SQLModel):
     kind: ScenarioItemKind = Field(sa_type=_enum_texto(ScenarioItemKind))
     description: str
-    amount: float
+    amount: float = Field(sa_type=DINHEIRO)
     # O dia em que a hipótese acontece. O mês dela é o que importa.
     date: dt.date
     # "Assumir uma parcela nova de 10x" = a mesma saída por 10 meses.
@@ -1341,10 +1457,19 @@ class ScenarioItem(ScenarioItemBase, table=True):
 
 
 class ScenarioItemCreate(ScenarioItemBase):
-    pass
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
 
 
 class ScenarioItemUpdate(SQLModel):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     kind: ScenarioItemKind | None = None
     description: str | None = None
     amount: float | None = None
@@ -1396,7 +1521,7 @@ class ReconciliationItemBase(SQLModel):
     year: int = Field(ge=1900, le=2999)
     month: int = Field(ge=1, le=12)
     description: str
-    amount: float | None = None
+    amount: float | None = Field(default=None, sa_type=DINHEIRO)
     date: dt.date | None = None
     kind: ReconciliationKind = Field(
         default=ReconciliationKind.OUTRO, sa_type=_enum_texto(ReconciliationKind)
@@ -1443,10 +1568,19 @@ class ReconciliationItem(ReconciliationItemBase, table=True):
 
 
 class ReconciliationItemCreate(ReconciliationItemBase):
-    pass
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
 
 
 class ReconciliationItemUpdate(SQLModel):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     description: str | None = None
     amount: float | None = None
     date: dt.date | None = None
@@ -1543,13 +1677,13 @@ class AccountBalanceSnapshot(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     account_id: int
     observed_at: dt.datetime = Field(sa_type=sa.DateTime(timezone=True))
-    balance: float
+    balance: float = Field(sa_type=DINHEIRO)
     source: SnapshotSource = Field(default=SnapshotSource.MANUAL, sa_type=_enum_texto(SnapshotSource))
     note: str | None = None
     # A diferença entre o observado e o calculado que alguém ACEITOU como
     # ajuste de conferência. Nunca vira receita nem despesa; sem aceite, a
     # diferença é pendência do mês.
-    accepted_difference: float | None = None
+    accepted_difference: float | None = Field(default=None, sa_type=DINHEIRO)
     created_at: dt.datetime = Field(default_factory=lambda: dt.datetime.now(dt.timezone.utc))
 
 
@@ -1577,7 +1711,7 @@ class Transfer(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     from_account_id: int
     to_account_id: int
-    amount: float
+    amount: float = Field(sa_type=DINHEIRO)
     date: dt.date
     occurred_at: dt.datetime | None = Field(default=None, sa_type=sa.DateTime(timezone=True))
     description: str | None = None
@@ -1593,6 +1727,11 @@ class TransferCreate(SQLModel):
     occurred_at: dt.datetime | None = None
     description: str | None = None
     note: str | None = None
+
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
 
 
 class AuditEvent(SQLModel, table=True):
@@ -1635,7 +1774,7 @@ class InvestmentMovementType(str, Enum):
 class InvestmentMovementBase(SQLModel):
     asset_id: int
     type: InvestmentMovementType = Field(sa_type=_enum_texto(InvestmentMovementType))
-    amount: float
+    amount: float = Field(sa_type=DINHEIRO)
     date: dt.date
     account_id: int | None = None
     note: str | None = None
@@ -1670,6 +1809,11 @@ class InvestmentMovement(InvestmentMovementBase, table=True):
 
 
 class InvestmentMovementCreate(InvestmentMovementBase):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     # Ligar a um lançamento que já existe (o aporte de 06/10, por exemplo)...
     transaction_id: int | None = None
     # ...ou criar o lado caixa agora: categoria de investimento obrigatória.
@@ -1679,6 +1823,11 @@ class InvestmentMovementCreate(InvestmentMovementBase):
 
 
 class InvestmentPlanData(SQLModel):
+    # Dinheiro na entrada: finito, com teto e meio-centavo para cima (dinheiro.py).
+    @field_validator("amount")
+    @classmethod
+    def centavos(cls, v):
+        return em_centavos(v)
     type: InvestmentMovementType
     amount: float = Field(gt=0, le=999999999)
     date: dt.date
@@ -1704,7 +1853,7 @@ class InvestmentPlan(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     user_id: int = dono()
     type: InvestmentMovementType = Field(sa_type=_enum_texto(InvestmentMovementType))
-    amount: float
+    amount: float = Field(sa_type=DINHEIRO)
     date: dt.date
     asset_id: int | None = None
     account_id: int | None = None

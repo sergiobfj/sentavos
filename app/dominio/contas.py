@@ -25,6 +25,14 @@ que for lançado sem hora): do mesmo dia não é somado novamente, mas torna a
 qualidade incompleta porque a ordem é ambígua; de um dia depois, conta como posterior. É a limitação de
 `Transaction.date` não ter hora; a tela manda `occurred_at` quando o lançamento
 é de hoje, que é o caso comum ("acabei de pagar").
+
+## Dinheiro em Decimal (etapa 3 de docs/precisao-monetaria.md)
+
+As contas deste módulo são feitas em `Decimal` e arredondadas UMA vez, no fim,
+meio-centavo para cima (a regra do NUMERIC e do `formatMoney`). O que sai das
+funções públicas continua `float` ao centavo — é o contrato com o planejamento,
+o patrimônio, a saúde do mês e a API. `Movimento.valor` também segue `float`:
+é um valor só, lido do banco, e nunca é somado fora de `Decimal` aqui.
 """
 
 import datetime as dt
@@ -36,6 +44,7 @@ from sqlmodel import Session
 
 from app.dominio.auditoria import registrar
 from app.dominio.caixa import efeito_no_caixa
+from app.dominio.dinheiro import ao_centavo, arredondar, centavos, dec, soma_exata
 from app.escopo import consulta, exigir
 from app.models import (
     AccountBalanceSnapshot,
@@ -54,6 +63,8 @@ from app.models import (
 from app.dominio.tempo import FUSO, agora  # noqa: E402  (relógio único)
 
 DESATUALIZA_EM = dt.timedelta(days=31)
+# Só para descartar lançamento de valor zero em `movimentos` (regra anterior,
+# mantida). Comparação de dinheiro com dinheiro é em centavos inteiros.
 TOLERANCIA = 0.005
 
 RECONCILIADO = "reconciliado"
@@ -94,7 +105,10 @@ class Movimento:
     conta_id: int | None
     data: dt.date
     ocorrido_em: dt.datetime | None
-    valor: float  # + entra, − sai
+    # + entra, − sai. Sempre ao centavo (política única, dominio/dinheiro.py):
+    # o valor registrado da operação, que é o que a tela mostra e o que a 0017
+    # guardará. Somar movimentos é somar centavos.
+    valor: float
     tipo: str  # entrada | saida | aporte | resgate | fatura | transferencia
     descricao: str
     origem: str  # lancamento | fatura | transferencia
@@ -125,7 +139,7 @@ def movimentos(
         q = q.where(Transaction.date >= desde)
     for t in session.exec(q).all():
         tipo = tipos.get(t.category_id, CategoryType.EXPENSE)
-        valor = efeito_no_caixa(tipo, t.payment_method, float(t.amount_paid or 0.0))
+        valor = efeito_no_caixa(tipo, t.payment_method, arredondar(t.amount_paid or 0.0))
         if abs(valor) <= TOLERANCIA:
             continue
         saida.append(Movimento(t.account_id, t.date, t.occurred_at, valor, _tipo_do_lancamento(tipo, valor),
@@ -139,7 +153,7 @@ def movimentos(
     if desde is not None:
         q = q.where(InvoicePayment.date >= desde)
     for p in session.exec(q).all():
-        saida.append(Movimento(p.account_id, p.date, p.occurred_at, -p.amount, "fatura",
+        saida.append(Movimento(p.account_id, p.date, p.occurred_at, -arredondar(p.amount), "fatura",
                                "Pagamento de fatura", "fatura", p.id))
 
     if contas_ids is not None:
@@ -149,10 +163,10 @@ def movimentos(
         for tr in session.exec(q).all():
             desc = tr.description or "Transferência"
             if tr.from_account_id in contas_ids:
-                saida.append(Movimento(tr.from_account_id, tr.date, tr.occurred_at, -tr.amount,
+                saida.append(Movimento(tr.from_account_id, tr.date, tr.occurred_at, -arredondar(tr.amount),
                                        "transferencia", desc, "transferencia", tr.id))
             if tr.to_account_id in contas_ids:
-                saida.append(Movimento(tr.to_account_id, tr.date, tr.occurred_at, tr.amount,
+                saida.append(Movimento(tr.to_account_id, tr.date, tr.occurred_at, arredondar(tr.amount),
                                        "transferencia", desc, "transferencia", tr.id))
     return saida
 
@@ -222,8 +236,8 @@ def saldos(
             continue
         if (dono.operations_start and dia_local(instante) >= dono.operations_start
                 and dia_local(s.observed_at) < dono.operations_start):
-            resultado.append(SaldoDaConta(c, s.balance, DESATUALIZADO,
-                                          utc(s.observed_at), s.balance, 0, True))
+            resultado.append(SaldoDaConta(c, arredondar(s.balance), DESATUALIZADO,
+                                          utc(s.observed_at), arredondar(s.balance), 0, True))
             continue
         posteriores = [
             m for m in por_conta.get(c.id, [])
@@ -239,9 +253,12 @@ def saldos(
             and not depois(m.data, m.ocorrido_em, instante)
             for m in sem_conta
         ) or any(ordem_ambigua(m, s.observed_at) for m in por_conta.get(c.id, []))
+        # Observado + posteriores, em Decimal; um arredondamento só, no fim.
+        # O saldo observado também vale o seu centavo; os movimentos já vêm assim.
+        calculado = ao_centavo(s.balance) + soma_exata(m.valor for m in posteriores)
         resultado.append(SaldoDaConta(
-            c, round(s.balance + sum(m.valor for m in posteriores), 2), qualidade,
-            utc(s.observed_at), s.balance, len(posteriores), incompleto,
+            c, arredondar(calculado), qualidade,
+            utc(s.observed_at), arredondar(s.balance), len(posteriores), incompleto,
         ))
     # O agregado pode representar as mesmas contas individuais. Não decidir a
     # distribuição por nome/valor: sinalizar a sobreposição para reconciliação.
@@ -274,9 +291,9 @@ def resumo(session: Session, dono: User, instante: dt.datetime | None = None) ->
     instante = instante or agora()
     lista = saldos(session, dono, instante)
     com_saldo = [s for s in lista if s.saldo is not None]
-    total = sum(s.saldo for s in com_saldo)
-    restrito = sum(s.saldo for s in com_saldo if s.conta.restricted)
-    a_distribuir = sum(s.saldo for s in com_saldo if AccountType(s.conta.type) == AccountType.RECONCILIATION)
+    total = soma_exata(s.saldo for s in com_saldo)
+    restrito = soma_exata(s.saldo for s in com_saldo if s.conta.restricted)
+    a_distribuir = soma_exata(s.saldo for s in com_saldo if AccountType(s.conta.type) == AccountType.RECONCILIATION)
     datas = [dia_local(s.observado_em) for s in com_saldo]
     sem_conta = 0
     if datas:
@@ -288,10 +305,10 @@ def resumo(session: Session, dono: User, instante: dt.datetime | None = None) ->
         )
     return ResumoDeContas(
         contas=lista,
-        total=round(total, 2),
-        livre=round(total - restrito, 2),
-        restrito=round(restrito, 2),
-        a_distribuir=round(a_distribuir, 2),
+        total=arredondar(total),
+        livre=arredondar(total - restrito),
+        restrito=arredondar(restrito),
+        a_distribuir=arredondar(a_distribuir),
         desatualizadas=sum(1 for s in lista if s.qualidade == DESATUALIZADO),
         sem_saldo=sum(1 for s in lista if s.qualidade == SEM_SALDO),
         incompleto=any(s.incompleto for s in lista),
@@ -319,7 +336,8 @@ def diferenca(session: Session, dono: User, snap: AccountBalanceSnapshot) -> flo
         m for m in movimentos(session, dono, {snap.account_id}, dia_local(anterior.observed_at))
         if depois(m.data, m.ocorrido_em, anterior.observed_at) and not depois(m.data, m.ocorrido_em, snap.observed_at)
     ]
-    return round(snap.balance - (anterior.balance + sum(m.valor for m in entre)), 2)
+    calculado = ao_centavo(anterior.balance) + soma_exata(m.valor for m in entre)
+    return arredondar(ao_centavo(snap.balance) - calculado)
 
 
 def diferenca_pendente(session: Session, dono: User, snap: AccountBalanceSnapshot) -> float | None:
@@ -327,8 +345,10 @@ def diferenca_pendente(session: Session, dono: User, snap: AccountBalanceSnapsho
     d = diferenca(session, dono, snap)
     if d is None:
         return None
-    resto = round(d - (snap.accepted_difference or 0.0), 2)
-    return resto if abs(resto) > TOLERANCIA else None
+    # A diferença aceita é valor persistido: vale o seu centavo (política única).
+    resto = dec(d) - ao_centavo(snap.accepted_difference or 0)
+    # "Sobrou diferença" = pelo menos um centavo, contado em inteiros.
+    return arredondar(resto) if centavos(resto) != 0 else None
 
 
 # ---------------------------------------------------------------------------
@@ -390,11 +410,12 @@ def distribuir(
     total_agregado = atuais[agregado.id].saldo
     if total_agregado is None:
         raise HTTPException(status_code=400, detail="O saldo agregado não tem saldo observado.")
-    soma = round(sum(v for _, v in destinos), 2)
-    if abs(soma - total_agregado) > TOLERANCIA:
+    soma = soma_exata(v for _, v in destinos)
+    # A invariante (o total não muda) é conferida em centavos inteiros.
+    if centavos(soma) != centavos(total_agregado):
         raise HTTPException(
             status_code=400,
-            detail=f"A distribuição soma R$ {soma:.2f}; o saldo agregado é R$ {total_agregado:.2f}.",
+            detail=f"A distribuição soma R$ {arredondar(soma):.2f}; o saldo agregado é R$ {total_agregado:.2f}.",
         )
 
     texto = nota or "Distribuição do saldo agregado"
@@ -402,7 +423,7 @@ def distribuir(
     for destino, valor in destinos:
         antes = atuais[destino.id].saldo or 0.0
         session.add(AccountBalanceSnapshot(
-            user_id=dono.id, account_id=destino.id, observed_at=instante, balance=round(antes + valor, 2),
+            user_id=dono.id, account_id=destino.id, observed_at=instante, balance=arredondar(dec(antes) + dec(valor)),
             source=SnapshotSource.RECONCILIATION, note=texto,
         ))
         partes.append({"conta": destino.name, "conta_id": destino.id, "valor": valor, "antes": antes})

@@ -34,10 +34,14 @@ from sqlmodel import Session, SQLModel, func, select
 from app.auth import exigir_escrita, require_user
 from app.cartao import avancar_meses, dividir_em_parcelas, competencia_da_parcela, ciclo_da_parcela, dia_do_mes
 from app.database import get_session
+from app.dominio import tempo
+from app.dominio.auditoria import ator_api, registrar
 from app.dominio.contas import conta_valida
+from app.dominio.dinheiro import ao_centavo, arredondar, centavos, dec
 from app.escopo import buscar, consulta, exigir
-from app.faturas import fatura_da_parcela, montar, totais
+from app.faturas import ZERO, em_aberto, fatura_da_parcela, montar, totais_exatos, travar
 from app.models import (
+    AuditEvent,
     Card,
     CardCreate,
     CardInvoices,
@@ -50,6 +54,7 @@ from app.models import (
     InvoiceDetail,
     InvoiceStatementItem,
     StatementItemRead,
+    UnlinkedInvoiceItem,
     InvoiceItem,
     InvoicePayment,
     InvoicePaymentCreate,
@@ -69,7 +74,9 @@ router_cartao = APIRouter(dependencies=[Depends(require_user)])
 
 
 def hoje() -> dt.date:
-    return dt.date.today()
+    # Dia local (UTC−3): no servidor, `date.today()` virava o dia seguinte às
+    # 21h e a fatura ficava "atrasada" três horas antes do vencimento real.
+    return tempo.hoje_local()
 
 
 # ---------- Cartões ----------
@@ -287,6 +294,14 @@ def _parcelas_pagas(session: Session, dono: User, compra: Purchase) -> int:
     ).one()
 
 
+def _ainda_existe(session: Session, compra: Purchase) -> Purchase:
+    """A compra relida depois da trava: outra requisição pode tê-la mudado ou apagado."""
+    relida = session.get(Purchase, compra.id, populate_existing=True)
+    if relida is None:
+        raise HTTPException(404, "Compra não encontrada: ela foi apagada enquanto esta operação esperava.")
+    return relida
+
+
 def _limpar_faturas_vazias(session: Session, dono: User, faturas: list[Invoice]) -> None:
     """Apaga fatura que ficou sem item nenhum e sem pagamento.
 
@@ -358,8 +373,11 @@ def _ler_compra(session: Session, dono: User, compra: Purchase) -> PurchaseRead:
     return PurchaseRead(
         # `id`, `user_id` e `created_at` ficam de fora: os dois últimos não
         # existem no modelo de leitura, e o primeiro é passado logo abaixo.
-        **compra.model_dump(exclude={"id", "user_id", "created_at"}),
+        **compra.model_dump(exclude={"id", "user_id", "created_at", "total_amount"}),
         id=compra.id,
+        # Ao centavo, pela mesma regra das parcelas: a soma de
+        # `installment_amounts` é sempre este número.
+        total_amount=arredondar(compra.total_amount),
         card_name=cartao.name if cartao else "?",
         category_name=categoria.name if categoria else "?",
         color=categoria.color if categoria else "#666",
@@ -443,13 +461,24 @@ def atualizar_compra(
     """Edita a compra. Rótulo sempre; dinheiro só antes de qualquer pagamento."""
     exigir_escrita(dono)
     compra = exigir(session, Purchase, purchase_id, dono, "Compra")
+    # Antes de conferir "nenhuma fatura paga": senão um pagamento que chega no
+    # meio da edição paga uma fatura cujo valor esta edição ainda vai reduzir.
+    travar(session, _faturas_da_compra(session, dono, compra))
+    compra = _ainda_existe(session, compra)
     mudancas = dados.model_dump(exclude_unset=True)
+    for campo in ("total_amount", "installments", "purchase_date", "card_id", "category_id"):
+        if campo in mudancas and mudancas[campo] is None:
+            raise HTTPException(status_code=400, detail=f"O campo '{campo}' não pode ficar vazio.")
     era_prevista = _ler_compra(session, dono, compra).planned
     prevista = mudancas.pop("planned", era_prevista)
     if prevista is None:
         prevista = era_prevista
-    if prevista != era_prevista and _parcelas_pagas(session, dono, compra):
-        raise HTTPException(409, "A fatura já recebeu pagamento; a compra não pode mudar de situação.")
+    # Confirmar (prevista -> realizada) não muda quanto nenhuma fatura cobra —
+    # o total já soma o previsto — e é o que faz a compra virar gasto. Recusar
+    # aqui deixava a compra paga sem nunca entrar no gasto do mês. O caminho
+    # contrário (realizada -> prevista) tiraria do gasto uma compra já cobrada.
+    if prevista and not era_prevista and _parcelas_pagas(session, dono, compra):
+        raise HTTPException(409, "A fatura já recebeu pagamento; a compra realizada não pode voltar a ser prevista.")
 
     mexe_em_dinheiro = {
         chave
@@ -542,6 +571,10 @@ def excluir_compra(
     """Apaga a compra e todas as suas parcelas. Recusa se alguma já foi paga."""
     exigir_escrita(dono)
     compra = exigir(session, Purchase, purchase_id, dono, "Compra")
+    # Mesma razão da edição: apagar reduz o total de faturas que podem estar
+    # recebendo pagamento agora.
+    travar(session, _faturas_da_compra(session, dono, compra))
+    compra = _ainda_existe(session, compra)
 
     pagas = _parcelas_pagas(session, dono, compra)
     if pagas:
@@ -604,7 +637,7 @@ def _pagamentos_read(
                 id=p.id,
                 invoice_id=p.invoice_id,
                 date=p.date,
-                amount=p.amount,
+                amount=arredondar(p.amount),
                 note=p.note,
                 card_id=fatura.card_id if fatura else 0,
                 card_name=cartao.name if cartao else "?",
@@ -629,7 +662,7 @@ def resumo_de_faturas(
     Início precisa deles pra Carteira — três telas, uma chamada.
     """
     agora = hoje()
-    agregados = totais(session, dono)
+    agregados = totais_exatos(session, dono)
     faturas = session.exec(consulta(Invoice, dono)).all()
     cartoes = session.exec(consulta(Card, dono).order_by(Card.name)).all()
     nomes = {c.id: c.name for c in cartoes}
@@ -646,14 +679,11 @@ def resumo_de_faturas(
         proxima = next(
             (f for f in minhas if (f.year, f.month) == (proximo_ano, proximo_mes)), None
         )
-        em_aberto = 0.0
-        for f in minhas:
-            total, pago, _ = agregados.get(f.id, (0.0, 0.0, 0))
-            em_aberto += max((total or 0.0) - pago, 0.0)
+        aberto = sum((em_aberto(*agregados[f.id][:2]) for f in minhas), ZERO)
 
         # Cartão arquivado sem nenhuma fatura em aberto não precisa ocupar a
         # tela; com saldo em aberto, precisa — é dinheiro a pagar.
-        if cartao.archived and em_aberto <= 0 and not atual:
+        if cartao.archived and aberto <= 0 and not atual:
             continue
 
         linhas.append(
@@ -665,7 +695,7 @@ def resumo_de_faturas(
                 archived=cartao.archived,
                 current=montar(atual, nomes[cartao.id], agregados, agora) if atual else None,
                 next=montar(proxima, nomes[cartao.id], agregados, agora) if proxima else None,
-                open_total=round(em_aberto, 2),
+                open_total=arredondar(aberto),
             )
         )
 
@@ -678,23 +708,19 @@ def resumo_de_faturas(
     ).all()
 
     vence_no_mes = sum(
-        (agregados.get(f.id, (None, 0.0, 0))[0] or 0.0)
-        for f in faturas
-        if (f.year, f.month) == (year, month)
+        (agregados[f.id][0] or ZERO for f in faturas if (f.year, f.month) == (year, month)),
+        ZERO,
     )
-    aberto_total = sum(
-        max((agregados.get(f.id, (None, 0.0, 0))[0] or 0.0) - agregados.get(f.id, (None, 0.0, 0))[1], 0.0)
-        for f in faturas
-    )
+    aberto_total = sum((em_aberto(*agregados[f.id][:2]) for f in faturas), ZERO)
 
     return InvoicesSummary(
         year=year,
         month=month,
         cards=linhas,
         payments=_pagamentos_read(session, dono, pagamentos),
-        due_this_month=round(vence_no_mes, 2),
-        paid_this_month=round(sum(p.amount for p in pagamentos), 2),
-        open_total=round(aberto_total, 2),
+        due_this_month=arredondar(vence_no_mes),
+        paid_this_month=arredondar(sum((ao_centavo(p.amount) for p in pagamentos), ZERO)),
+        open_total=arredondar(aberto_total),
         unknown_this_month=sum(1 for f in faturas if (f.year, f.month) == (year, month)
                                and agregados[f.id][0] is None),
     )
@@ -708,7 +734,7 @@ def listar_faturas(
     limite: int = Query(default=24, ge=1, le=120),
 ):
     """Histórico de faturas, da mais nova pra mais antiga."""
-    agregados = totais(session, dono)
+    agregados = totais_exatos(session, dono)
     query = consulta(Invoice, dono)
     if card_id is not None:
         query = query.where(Invoice.card_id == card_id)
@@ -735,7 +761,7 @@ def ver_fatura(
 ):
     fatura = exigir(session, Invoice, invoice_id, dono, "Fatura")
     cartao = buscar(session, Card, fatura.card_id, dono)
-    agregados = totais(session, dono)
+    agregados = totais_exatos(session, dono)
     base = montar(fatura, cartao.name if cartao else "?", agregados, hoje())
 
     parcelas = session.exec(
@@ -764,20 +790,33 @@ def ver_fatura(
     } if parcelas else {}
 
     itens: list[InvoiceItem] = []
+    sem_compra: list[UnlinkedInvoiceItem] = []
     for t in parcelas:
         compra = compras.get(t.purchase_id)
         categoria = categorias.get(t.category_id)
         if compra is None:
-            # Parcela sem compra não deveria existir; se existir, é dado
-            # inconsistente e some da fatura em silêncio — pior seria estourar
-            # 500 e a tela inteira sumir por causa de uma linha.
+            # A API não cria parcela sem compra; se existir (script, edição
+            # direta do banco), ela entra no total da fatura — `totais_exatos`
+            # soma todo lançamento com `invoice_id`. Sumir daqui deixava um
+            # total maior que a composição, sem explicação. Vai à parte.
+            sem_compra.append(UnlinkedInvoiceItem(
+                transaction_id=t.id,
+                date=t.date,
+                description=t.description,
+                amount=arredondar(t.amount_paid if t.amount_paid is not None else (t.amount_planned or 0)),
+                planned=t.amount_paid is None,
+                category_id=t.category_id,
+                category_name=categoria.name if categoria else "?",
+                finalidade=t.finalidade,
+                reason="sem_compra" if t.purchase_id is None else "compra_nao_encontrada",
+            ))
             continue
         itens.append(
             InvoiceItem(
                 transaction_id=t.id,
                 date=t.date,
                 description=t.description,
-                amount=t.amount_paid if t.amount_paid is not None else (t.amount_planned or 0.0),
+                amount=arredondar(t.amount_paid if t.amount_paid is not None else (t.amount_planned or 0)),
                 planned=t.amount_paid is None,
                 category_id=t.category_id,
                 category_name=categoria.name if categoria else "?",
@@ -787,7 +826,7 @@ def ver_fatura(
                 installment_no=t.installment_no if compra.installments > 1 else None,
                 installments=compra.installments if compra.installments > 1 else None,
                 purchase_id=compra.id,
-                purchase_total=compra.total_amount,
+                purchase_total=arredondar(compra.total_amount),
                 purchase_date=compra.purchase_date,
                 finalidade=t.finalidade,
             )
@@ -803,38 +842,49 @@ def ver_fatura(
 
     observed = session.exec(consulta(InvoiceStatementItem, dono).where(InvoiceStatementItem.invoice_id == invoice_id)
                             .order_by(InvoiceStatementItem.id)).all()
-    responsibilities = {}
-    item_sum = Decimal("0")
-    for item in [*itens, *observed]:
-        value = Decimal(str(item.amount))
+    responsibilities: dict[str, Decimal] = {}
+    item_sum = ZERO
+    for item in [*itens, *sem_compra, *observed]:
+        value = ao_centavo(item.amount)
         item_sum += value
         key = item.finalidade.value if item.finalidade else "nao_informada"
-        responsibilities[key] = responsibilities.get(key, Decimal("0")) + value
+        responsibilities[key] = responsibilities.get(key, ZERO) + value
     return InvoiceDetail(
         **base.model_dump(),
         items=itens,
-        statement_items=[StatementItemRead.model_validate(i, from_attributes=True) for i in observed],
-        responsibility_totals={k: float(v) for k, v in responsibilities.items()},
-        items_total=float(item_sum),
-        discrepancy=float(item_sum - fatura.manual_total) if fatura.manual_total is not None and (itens or observed) else None,
+        statement_items=[
+            StatementItemRead(id=i.id, description=i.description, amount=arredondar(i.amount), finalidade=i.finalidade)
+            for i in observed
+        ],
+        unlinked_items=sem_compra,
+        unlinked_total=arredondar(sum((ao_centavo(i.amount) for i in sem_compra), ZERO)),
+        responsibility_totals={k: arredondar(v) for k, v in responsibilities.items()},
+        items_total=arredondar(item_sum),
+        discrepancy=(arredondar(item_sum - ao_centavo(fatura.manual_total))
+                     if fatura.manual_total is not None and (itens or sem_compra or observed) else None),
         payments=_pagamentos_read(session, dono, pagamentos),
     )
 
 
-def _restante(session: Session, dono: User, fatura: Invoice) -> float:
-    total, pago, _ = totais(session, dono).get(fatura.id, (0.0, 0.0, 0))
+def _restante(session: Session, dono: User, fatura: Invoice) -> Decimal:
+    """Total − pago, em Decimal. Negativo quando o pago passou do total (um
+    estorno na composição depois de paga): aí nenhum pagamento cabe."""
+    total, pago, _ = totais_exatos(session, dono).get(fatura.id, (ZERO, ZERO, 0))
     if total is None:
         raise HTTPException(409, "Informe o valor da fatura antes de registrar pagamento.")
-    return round(total - pago, 2)
+    return total - pago
 
 
 def _valor_manual(session: Session, dono: User, fatura: Invoice, total: Decimal | None):
     if total is not None and (not math.isfinite(total) or total < 0):
         raise HTTPException(400, "Informe um valor válido para a fatura.")
-    _, paid, count = totais(session, dono).get(fatura.id, (None, 0, 0))
-    if paid > 0 and (total is None or total < Decimal(str(paid)) - Decimal("0.005")):
+    _, paid, _ = totais_exatos(session, dono).get(fatura.id, (None, ZERO, 0))
+    if paid > 0 and (total is None or centavos(total) < centavos(paid)):
         raise HTTPException(409, "O total não pode ser menor que os pagamentos registrados.")
-    fatura.manual_total = round(total, 2) if total is not None else None
+    # `InvoiceManual` já recusa mais de 2 casas (422): a pessoa vê o erro em vez
+    # de um valor diferente do que digitou. Aqui é a regra única, por garantia
+    # (o `round()` do Decimal arredondaria meio para o par).
+    fatura.manual_total = ao_centavo(total) if total is not None else None
     session.add(fatura)
 
 
@@ -859,7 +909,7 @@ def criar_fatura(dados: InvoiceCreate, session: Session = Depends(get_session), 
     session.flush()
     _valor_manual(session, dono, fatura, dados.total)
     session.commit()
-    return montar(fatura, card.name, totais(session, dono), hoje())
+    return montar(fatura, card.name, totais_exatos(session, dono), hoje())
 
 
 @router_cartao.patch("/invoices/{invoice_id}", response_model=InvoiceRead)
@@ -867,10 +917,11 @@ def atualizar_fatura(invoice_id: int, dados: InvoiceManual, session: Session = D
                       dono: User = Depends(require_user)):
     exigir_escrita(dono)
     fatura = exigir(session, Invoice, invoice_id, dono, "Fatura")
+    travar(session, [fatura])
     _valor_manual(session, dono, fatura, dados.total)
     session.commit()
     card = exigir(session, Card, fatura.card_id, dono, "Cartão")
-    return montar(fatura, card.name, totais(session, dono), hoje())
+    return montar(fatura, card.name, totais_exatos(session, dono), hoje())
 
 
 @router_cartao.post("/invoices/{invoice_id}/payments")
@@ -888,33 +939,98 @@ def pagar_fatura(
     """
     exigir_escrita(dono)
     fatura = exigir(session, Invoice, invoice_id, dono, "Fatura")
+    # Daqui ao commit, ninguém mais paga nem muda o total desta fatura: o
+    # restante conferido abaixo é o que vale na hora de gravar (ver `travar`).
+    travar(session, [fatura])
 
     if fatura.reset_on and dados.date < fatura.reset_on:
         raise HTTPException(409, "Pagamento anterior ao reinício pertence ao histórico.")
+    if dados.date > hoje():
+        # Pagamento é dinheiro que já saiu. Agendado não saiu: gravá-lo como
+        # pago marcava a fatura "paga" e tirava a saída da projeção.
+        raise HTTPException(
+            status_code=400,
+            detail="O pagamento não pode ter data futura. Registre-o no dia em que o dinheiro sair da conta.",
+        )
     if not math.isfinite(dados.amount) or dados.amount <= 0:
         raise HTTPException(status_code=400, detail="O pagamento precisa ser maior que zero.")
 
+    conta_id = conta_valida(session, dono, dados.account_id)
+    cartao = buscar(session, Card, fatura.card_id, dono)
+    if _pedido_ja_registrado(session, dono, fatura, dados, conta_id):
+        # O mesmo pedido de novo: responde como da primeira vez, sem pagar.
+        return montar(fatura, cartao.name if cartao else "?", totais_exatos(session, dono), hoje())
+
     falta = _restante(session, dono, fatura)
-    if dados.amount > falta + 0.005:
+    # Em centavos inteiros: pagar exatamente o restante passa; um centavo a mais, não.
+    if centavos(dados.amount) > centavos(falta):
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Esta fatura tem R$ {falta:.2f} a pagar, e o valor informado é maior. "
+                f"Esta fatura tem R$ {arredondar(falta):.2f} a pagar, e o valor informado é maior. "
                 "Pagamento parcial pode ser menor; maior costuma ser dígito a mais."
             ),
         )
 
-    pagamento = InvoicePayment.model_validate(dados, update={
+    pagamento = InvoicePayment.model_validate(dados.model_dump(exclude={"pedido"}), update={
         "user_id": dono.id, "invoice_id": invoice_id,
         # De qual conta saiu: é aqui, e não na compra, que o dinheiro sai.
-        "account_id": conta_valida(session, dono, dados.account_id),
+        "account_id": conta_id,
     })
     session.add(pagamento)
+    session.flush()
+    if dados.pedido:
+        # Na mesma transação do pagamento: os dois existem, ou nenhum.
+        registrar(session, acao=ACAO_PAGAMENTO, ator=ator_api(dono.email), user_id=dono.id,
+                  entidade="invoice", entidade_id=fatura.id,
+                  detalhes={"pedido": dados.pedido, "pagamento": pagamento.id, "centavos": centavos(dados.amount),
+                            "data": dados.date.isoformat(), "conta": conta_id})
     session.commit()
     session.refresh(pagamento)
 
-    cartao = buscar(session, Card, fatura.card_id, dono)
-    return montar(fatura, cartao.name if cartao else "?", totais(session, dono), hoje())
+    return montar(fatura, cartao.name if cartao else "?", totais_exatos(session, dono), hoje())
+
+
+ACAO_PAGAMENTO = "pagamento_de_fatura"
+
+
+def _pedido_ja_registrado(session: Session, dono: User, fatura: Invoice, dados: InvoicePaymentCreate,
+                          conta_id: int | None) -> bool:
+    """Este pedido já pagou esta fatura? Só com `pedido`; chamado com a fatura travada.
+
+    Mesmo pedido com outro valor, data ou conta é recusado (409), em vez de
+    responder "pago" por um pagamento diferente do que a pessoa pediu agora. Se
+    o pagamento daquele pedido foi desfeito depois, também: refazer em silêncio
+    devolveria um pagamento que a pessoa tirou de propósito.
+    """
+    if not dados.pedido:
+        return False
+    eventos = session.exec(
+        select(AuditEvent).where(
+            AuditEvent.user_id == dono.id,
+            AuditEvent.action == ACAO_PAGAMENTO,
+            AuditEvent.entity_type == "invoice",
+            AuditEvent.entity_id == fatura.id,
+        )
+    ).all()
+    for evento in eventos:
+        d = evento.details or {}
+        if d.get("pedido") != dados.pedido:
+            continue
+        if (d.get("centavos"), d.get("data"), d.get("conta")) != (centavos(dados.amount), dados.date.isoformat(), conta_id):
+            raise HTTPException(
+                409,
+                "Este pedido de pagamento já foi registrado com outro valor, data ou conta. "
+                "Confira a fatura e abra o pagamento de novo para registrar outro.",
+            )
+        if session.get(InvoicePayment, d.get("pagamento")) is None:
+            raise HTTPException(
+                409,
+                "Este pedido de pagamento já foi registrado e o pagamento foi desfeito depois. "
+                "Abra o pagamento de novo para registrar outro.",
+            )
+        return True
+    return False
 
 
 @router_cartao.delete("/invoice_payments/{payment_id}")
@@ -1006,14 +1122,14 @@ def candidatos_a_pagamento(
     falta = _restante(session, dono, fatura)
     # O mais parecido com o restante primeiro: é quase sempre o certo, e poupa
     # rolagem numa lista que pode ter trinta linhas.
-    candidatos.sort(key=lambda t: (abs((t.amount_paid or 0) - falta), -t.date.toordinal()))
+    candidatos.sort(key=lambda t: (abs(dec(t.amount_paid or 0) - falta), -t.date.toordinal()))
 
     return [
         {
             "id": t.id,
             "date": t.date.isoformat(),
             "description": t.description,
-            "amount": t.amount_paid,
+            "amount": arredondar(t.amount_paid),
             "category_name": nomes.get(t.category_id, "?"),
             "payment_method": t.payment_method.value if t.payment_method else None,
         }
@@ -1048,6 +1164,7 @@ def reconciliar(
     """
     exigir_escrita(dono)
     fatura = exigir(session, Invoice, invoice_id, dono, "Fatura")
+    travar(session, [fatura])
     lancamento = exigir(session, Transaction, pedido.transaction_id, dono, "Lançamento")
 
     if lancamento.purchase_id is not None:
@@ -1082,7 +1199,7 @@ def reconciliar(
 
     if fatura.reset_on and lancamento.date < fatura.reset_on:
         raise HTTPException(409, "Pagamento histórico não pode ser transferido para a fatura reiniciada.")
-    if totais(session, dono)[fatura.id][0] is None:
+    if totais_exatos(session, dono)[fatura.id][0] is None:
         raise HTTPException(409, "Informe o valor da fatura antes de reconciliar pagamentos.")
 
     categoria = buscar(session, Category, lancamento.category_id, dono)
@@ -1105,15 +1222,22 @@ def reconciliar(
         user_id=dono.id,
         invoice_id=invoice_id,
         date=lancamento.date,
-        amount=lancamento.amount_paid,
+        # O valor registrado do lançamento: o seu centavo (política única,
+        # dominio/dinheiro.py). A conta e a fatura já o liam assim, então o
+        # saldo não muda (80,085 era −80,09 antes e continua −80,09 depois).
+        amount=arredondar(lancamento.amount_paid),
         note=rastro,
+        # Sem isto o dinheiro "voltava" para a conta: o lançamento apagado
+        # saía do saldo, e o pagamento que o substitui não dizia de onde saiu.
+        account_id=lancamento.account_id,
+        occurred_at=lancamento.occurred_at,
     )
     session.add(pagamento)
     session.delete(lancamento)
     session.commit()
 
     cartao = buscar(session, Card, fatura.card_id, dono)
-    return montar(fatura, cartao.name if cartao else "?", totais(session, dono), hoje())
+    return montar(fatura, cartao.name if cartao else "?", totais_exatos(session, dono), hoje())
 
 
 # ---------- Forma de pagamento dos lançamentos que já existiam ----------
@@ -1165,7 +1289,8 @@ def _classificar(
         card_id=cartao.id,
         category_id=lancamento.category_id,
         description=lancamento.description,
-        total_amount=lancamento.amount_paid,
+        # Ao centavo: é dele que as parcelas saem, e elas têm de somar este total.
+        total_amount=arredondar(lancamento.amount_paid),
         installments=max(1, pedido.installments),
         purchase_date=lancamento.date,
         note=lancamento.note,

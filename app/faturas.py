@@ -16,6 +16,16 @@ O status tem ainda um segundo motivo pra ser derivado: "atrasada" depende da dat
 de hoje. Gravado, ele exigiria alguém passando todo dia só pra virar a chave na
 data certa — e uma fatura vencida apareceria como aberta até esse alguém passar.
 
+## Dinheiro em Decimal (etapa 4 de docs/precisao-monetaria.md)
+
+Total, pago e restante são somados em `Decimal`. Cada valor lido do banco entra
+ao centavo (`ao_centavo`), que é como o NUMERIC(14,2) da 0017 o guarda: assim o
+total da fatura é sempre a soma dos itens que a tela mostra, antes e depois da
+migração. Comparações (paga? parcial? cabe o pagamento?) são em centavos
+inteiros, sem tolerância de float. O `float` só aparece na saída (`totais`,
+`montar`), que é o contrato com a API e com planejamento, sobra, saúde e
+conferência — esses domínios são de etapas seguintes.
+
 ## O cuidado com NULL em SQL
 
 `payment_method != 'credit'` **não** traz as linhas com `payment_method` nulo:
@@ -26,10 +36,14 @@ qualquer.
 """
 
 import datetime as dt
+from decimal import Decimal
 
+from fastapi import HTTPException
+from sqlalchemy import update
 from sqlmodel import Session, func, select, or_
 
 from app.cartao import ciclo_da_parcela, referencia
+from app.dominio.dinheiro import ao_centavo, arredondar, centavos, dec
 from app.dominio import natureza
 from app.escopo import consulta
 from app.relatorios import saldo_do_mes, somas_por_mes
@@ -51,8 +65,10 @@ from app.models import (
     User,
 )
 
-# Abaixo disso, a diferença é resíduo de float e não dívida. Meio centavo.
-TOLERANCIA = 0.005
+ZERO = Decimal(0)
+
+# {invoice_id: (total ou None, pago, quantidade de itens)}
+Agregados = dict[int, tuple[Decimal | None, Decimal, int]]
 
 
 def fatura_da_parcela(
@@ -91,72 +107,119 @@ def fatura_da_parcela(
     return nova
 
 
-def totais(session: Session, dono: User) -> dict[int, tuple[float | None, float, int]]:
-    """{invoice_id: (total, pago, quantidade de itens)} para todas as faturas.
+def totais_exatos(session: Session, dono: User) -> Agregados:
+    """{invoice_id: (total, pago, quantidade de itens)} em `Decimal`, para todas as faturas.
 
-    Duas consultas agregadas para a conta inteira, em vez de duas por fatura.
-    A tela de Faturas mostra todos os cartões de uma vez, e a de Início precisa
-    do total em aberto — N+1 aqui viraria dezenas de idas ao banco por abertura.
+    Três consultas para a conta inteira, em vez de duas por fatura. A tela de
+    Faturas mostra todos os cartões de uma vez, e a de Início precisa do total
+    em aberto — N+1 aqui viraria dezenas de idas ao banco por abertura.
+
+    Os valores vêm linha a linha e são somados aqui, e não com SUM no banco:
+    o SUM de float traz resíduo (0.1 + 0.2 = 0.30000000000000004), e cada valor
+    precisa entrar ao centavo antes da soma para o total ser a soma do que a
+    fatura mostra.
     """
-    itens = {
-        invoice_id: (float(soma or 0.0), int(qtd))
-        for invoice_id, soma, qtd in session.exec(
-            select(
-                Transaction.invoice_id,
-                func.coalesce(func.sum(func.coalesce(Transaction.amount_paid, Transaction.amount_planned)), 0.0),
-                func.count(Transaction.id),
-            )
-            .join(Invoice, Transaction.invoice_id == Invoice.id)
-            .where(Transaction.user_id == dono.id,
-                   or_(Invoice.reset_on.is_(None), Transaction.date >= Invoice.reset_on))
-            .group_by(Transaction.invoice_id)
-        ).all()
-    }
-
-    pagos = {
-        invoice_id: float(soma or 0.0)
-        for invoice_id, soma in session.exec(
-            select(
-                InvoicePayment.invoice_id,
-                func.coalesce(func.sum(InvoicePayment.amount), 0.0),
-            )
-            .join(Invoice, InvoicePayment.invoice_id == Invoice.id)
-            .where(InvoicePayment.user_id == dono.id,
-                   or_(Invoice.reset_on.is_(None), InvoicePayment.date >= Invoice.reset_on))
-            .group_by(InvoicePayment.invoice_id)
-        ).all()
-    }
-
-    for invoice_id, soma, qtd in session.exec(
-        select(InvoiceStatementItem.invoice_id, func.sum(InvoiceStatementItem.amount), func.count(InvoiceStatementItem.id))
-        .where(InvoiceStatementItem.user_id == dono.id).group_by(InvoiceStatementItem.invoice_id)
+    itens: dict[int, tuple[Decimal, int]] = {}
+    for invoice_id, valor in session.exec(
+        select(Transaction.invoice_id, func.coalesce(Transaction.amount_paid, Transaction.amount_planned))
+        .join(Invoice, Transaction.invoice_id == Invoice.id)
+        .where(Transaction.user_id == dono.id,
+               or_(Invoice.reset_on.is_(None), Transaction.date >= Invoice.reset_on))
     ).all():
-        old_sum, old_count = itens.get(invoice_id, (0.0, 0))
-        itens[invoice_id] = (round(old_sum + float(soma), 2), old_count + qtd)
+        soma, qtd = itens.get(invoice_id, (ZERO, 0))
+        # Item sem valor nenhum conta na quantidade e não na soma (como o SUM fazia).
+        itens[invoice_id] = (soma + (ao_centavo(valor) if valor is not None else ZERO), qtd + 1)
 
+    for invoice_id, valor in session.exec(
+        select(InvoiceStatementItem.invoice_id, InvoiceStatementItem.amount)
+        .where(InvoiceStatementItem.user_id == dono.id)
+    ).all():
+        soma, qtd = itens.get(invoice_id, (ZERO, 0))
+        itens[invoice_id] = (soma + ao_centavo(valor), qtd + 1)
+
+    pagos: dict[int, Decimal] = {}
+    for invoice_id, valor in session.exec(
+        select(InvoicePayment.invoice_id, InvoicePayment.amount)
+        .join(Invoice, InvoicePayment.invoice_id == Invoice.id)
+        .where(InvoicePayment.user_id == dono.id,
+               or_(Invoice.reset_on.is_(None), InvoicePayment.date >= Invoice.reset_on))
+    ).all():
+        pagos[invoice_id] = pagos.get(invoice_id, ZERO) + ao_centavo(valor)
+
+    resultado: Agregados = {}
+    for f in session.exec(consulta(Invoice, dono)).all():
+        soma, qtd = itens.get(f.id, (None, 0))
+        # Total manual SUBSTITUI a soma dos itens; sem os dois, é desconhecido.
+        total = ao_centavo(f.manual_total) if f.manual_total is not None else soma
+        resultado[f.id] = (total, pagos.get(f.id, ZERO), qtd)
+    return resultado
+
+
+def totais(session: Session, dono: User) -> dict[int, tuple[float | None, float, int]]:
+    """`totais_exatos` em `float` ao centavo: o contrato com planejamento, sobra,
+    saúde e conferência, que ainda trabalham em float (etapas seguintes)."""
     return {
-        f.id: (float(f.manual_total) if f.manual_total is not None else
-               itens[f.id][0] if f.id in itens else None,
-               pagos.get(f.id, 0.0), itens.get(f.id, (0.0, 0))[1])
-        for f in session.exec(consulta(Invoice, dono)).all()
+        invoice_id: (None if total is None else arredondar(total), arredondar(pago), qtd)
+        for invoice_id, (total, pago, qtd) in totais_exatos(session, dono).items()
     }
 
 
-def status_de(total: float | None, pago: float, vencimento: dt.date, hoje: dt.date) -> InvoiceStatus:
+def travar(session: Session, faturas: list[Invoice]) -> None:
+    """Segura estas faturas até o fim da transação (commit ou rollback).
+
+    Conferir o restante e gravar o pagamento precisam acontecer sem ninguém
+    pagar a mesma fatura no meio. Sem a trava, dois pagamentos de 60 numa
+    fatura de 100 passavam os dois: cada um tinha visto 100 a pagar.
+
+    Um UPDATE que não muda nada é a trava que funciona igual nos dois bancos:
+      - PostgreSQL: trava a linha. A outra transação espera o commit e, quando
+        segue, as consultas seguintes já veem o pagamento novo (READ COMMITTED);
+      - SQLite: o driver só abre transação antes de um comando de escrita; o
+        UPDATE a abre e pega a trava de escrita do banco. O outro escritor
+        espera (timeout do driver) e lê depois do commit.
+    `SELECT ... FOR UPDATE` sozinho não serviria: o SQLite o ignora.
+
+    Em ordem de id, para duas operações que travam as mesmas faturas não se
+    esperarem em círculo. Depois da trava as faturas são relidas, porque o que
+    estava na sessão pode ter mudado durante a espera — inclusive deixado de
+    existir (apagar a última compra apaga a fatura vazia): aí é 404, como se a
+    requisição tivesse chegado depois.
+    """
+    conexao = session.connection()
+    for f in sorted(faturas, key=lambda f: f.id):
+        travadas = conexao.execute(
+            update(Invoice).where(Invoice.id == f.id, Invoice.user_id == f.user_id).values(year=Invoice.year)
+        ).rowcount
+        if travadas == 0 or session.get(Invoice, f.id, populate_existing=True) is None:
+            raise HTTPException(404, "Fatura não encontrada: ela foi apagada enquanto esta operação esperava.")
+
+
+def em_aberto(total: Decimal | float | None, pago: Decimal | float) -> Decimal:
+    """O que falta pagar, nunca negativo. Fatura sem valor conhecido não soma."""
+    if total is None:
+        return ZERO
+    return max(dec(total) - dec(pago), ZERO)
+
+
+def status_de(total: Decimal | float | None, pago: Decimal | float, vencimento: dt.date | None,
+              hoje: dt.date) -> InvoiceStatus:
     """Precedência: paga → atrasada → parcial → aberta.
 
     Vencida com saldo aparece como atrasada mesmo tendo recebido parte: é a
     informação que pede ação. Quanto já foi pago continua na tela ao lado.
+
+    Em centavos inteiros: "paga" é pago ≥ total, ao centavo, sem tolerância.
     """
     if total is None:
         return InvoiceStatus.A_PREENCHER
-    if total <= TOLERANCIA:
+    total_c, pago_c = centavos(total), centavos(pago)
+    if total_c <= 0:
         return InvoiceStatus.ABERTA
-    if total > TOLERANCIA and total - pago <= TOLERANCIA:
+    if pago_c >= total_c:
         return InvoiceStatus.PAGA
     if vencimento is not None and hoje > vencimento:
         return InvoiceStatus.ATRASADA
-    if pago > TOLERANCIA:
+    if pago_c > 0:
         return InvoiceStatus.PARCIAL
     return InvoiceStatus.ABERTA
 
@@ -164,10 +227,12 @@ def status_de(total: float | None, pago: float, vencimento: dt.date, hoje: dt.da
 def montar(
     fatura: Invoice,
     nome_do_cartao: str,
-    agregados: dict[int, tuple[float, float, int]],
+    agregados: Agregados,
     hoje: dt.date,
 ) -> InvoiceRead:
-    total, pago, qtd = agregados.get(fatura.id, (0.0, 0.0, 0))
+    total, pago, qtd = agregados.get(fatura.id, (ZERO, ZERO, 0))
+    total = None if total is None else dec(total)
+    pago = dec(pago)
     return InvoiceRead(
         id=fatura.id,
         card_id=fatura.card_id,
@@ -176,9 +241,9 @@ def montar(
         month=fatura.month,
         closing_date=fatura.closing_date,
         due_date=fatura.due_date,
-        total=round(total, 2) if total is not None else None,
-        paid=round(pago, 2),
-        remaining=round(max(total - pago, 0.0), 2) if total is not None else None,
+        total=arredondar(total) if total is not None else None,
+        paid=arredondar(pago),
+        remaining=arredondar(em_aberto(total, pago)) if total is not None else None,
         status=status_de(total, pago, None if fatura.due_unknown else fatura.due_date, hoje),
         item_count=qtd,
         manual=fatura.manual_total is not None,
@@ -217,6 +282,12 @@ def enriquecer(
     } if ids_de_categoria else {}
 
     def com_compromisso(linha: TransactionRead, t: Transaction) -> TransactionRead:
+        # O valor registrado sai ao centavo (política única, dominio/dinheiro.py):
+        # é o que a conta e a fatura somam e o que a 0017 guardará. Um 80,085
+        # antigo sairia cru e a tela (Intl, sobre o binário 80,0849…) mostraria
+        # R$ 80,08 na lista e R$ 80,09 na conta.
+        linha.amount_planned = None if t.amount_planned is None else arredondar(t.amount_planned)
+        linha.amount_paid = None if t.amount_paid is None else arredondar(t.amount_paid)
         c = compromissos.get(t.commitment_id) if t.commitment_id else None
         if c is not None:
             linha.commitment_description = c.description
@@ -255,7 +326,7 @@ def enriquecer(
         compra = compras.get(t.purchase_id) if t.purchase_id else None
         if compra:
             linha.installments = compra.installments
-            linha.purchase_total = compra.total_amount
+            linha.purchase_total = arredondar(compra.total_amount)
             linha.purchase_date = compra.purchase_date
             linha.card_id = compra.card_id
             cartao = cartoes.get(compra.card_id)
@@ -295,41 +366,43 @@ def resumo_de_caixa(
         )
     ).one()
 
-    faturas_pagas = float(
-        session.exec(
-            select(func.coalesce(func.sum(InvoicePayment.amount), 0.0)).where(
+    # Pagamentos de fatura do mês, cada um ao centavo e somados em Decimal.
+    faturas_pagas = sum(
+        (ao_centavo(v) for v in session.exec(
+            select(InvoicePayment.amount).where(
                 InvoicePayment.user_id == dono.id,
                 InvoicePayment.date >= inicio,
                 InvoicePayment.date < fim,
             )
-        ).one()
-        or 0.0
+        ).all()),
+        ZERO,
     )
 
-    agregados = totais(session, dono)
+    agregados = totais_exatos(session, dono)
     faturas = session.exec(consulta(Invoice, dono)).all()
 
     faturas_do_mes = sum(
-        (agregados.get(f.id, (None, 0.0, 0))[0] or 0.0)
-        for f in faturas
-        if (f.year, f.month) == (ano, mes)
+        (agregados[f.id][0] or ZERO for f in faturas if (f.year, f.month) == (ano, mes)),
+        ZERO,
     )
     # Tudo que já está comprometido, de qualquer mês — inclusive as parcelas de
     # meses futuros. É esse o sentido de "após faturas": o dinheiro que ainda
     # está na conta mas já tem destino.
-    em_aberto = 0.0
-    for f in faturas:
-        total, pago, _ = agregados.get(f.id, (0.0, 0.0, 0))
-        em_aberto += max((total or 0.0) - pago, 0.0)
+    aberto = sum((em_aberto(*agregados[f.id][:2]) for f in faturas), ZERO)
 
-    conta = saldo_do_mes(somas, faturas_pagas)
+    # O saldo do mês é conta de relatórios (etapa 7) e ainda é float; recebe o
+    # total pago já ao centavo.
+    conta = saldo_do_mes(somas, arredondar(faturas_pagas))
     carteira = conta["saldo"]
 
+    # Os campos que vêm de `saldo_do_mes` (entrou, à vista, gasto...) são de
+    # relatórios e continuam com `round` até a etapa 7; os de fatura já saem
+    # de Decimal.
     return Caixa(
         entrou=round(conta["entrou"], 2),
         saiu_a_vista=round(conta["a_vista"], 2),
         investido=round(conta["investido"], 2),
-        faturas_pagas=round(faturas_pagas, 2),
+        faturas_pagas=arredondar(faturas_pagas),
         carteira=round(carteira, 2),
         gasto_total=round(conta["gasto_total"], 2),
         no_cartao=round(conta["no_cartao"], 2),
@@ -338,7 +411,7 @@ def resumo_de_caixa(
         financeiro=round(conta["financeiro"], 2),
         sem_forma_definida=round(conta["sem_forma"], 2),
         sem_forma_definida_qtd=int(sem_forma_qtd or 0),
-        faturas_do_mes=round(faturas_do_mes, 2),
-        faturas_em_aberto=round(em_aberto, 2),
-        apos_faturas=round(carteira - em_aberto, 2),
+        faturas_do_mes=arredondar(faturas_do_mes),
+        faturas_em_aberto=arredondar(aberto),
+        apos_faturas=arredondar(dec(carteira) - aberto),
     )

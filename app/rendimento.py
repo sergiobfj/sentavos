@@ -104,6 +104,8 @@ def rendimento_do_mes(
     """
     inicio = dt.date(ano, mes, 1)
     proximo = dt.date(ano + 1, 1, 1) if mes == 12 else dt.date(ano, mes + 1, 1)
-    hoje = dt.date.today()
+    from app.dominio import tempo  # tardio: evita ciclo de importação
+
+    hoje = tempo.hoje_local()
     fim = min(proximo, hoje) if hoje > inicio else inicio
     return round(render(principal, cdi_anual, percentual_do_cdi, inicio, fim) - principal, 2)

@@ -36,6 +36,21 @@ def ambiente(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def backups_em_pasta_temporaria(tmp_path, monkeypatch):
+    """Backup gravado por teste vai para um diretório temporário do próprio teste.
+
+    Os testes de reconciliação aplicam planos de verdade, e aplicar sempre tira
+    backup antes. Gravado em `backups/` do repositório, cada rodada da suíte
+    deixava arquivos sintéticos misturados aos backups reais (eram 143 em
+    03/12/2026). Autouse pelo mesmo motivo dos limites: o teste novo que
+    esquecer de pedir a fixture é justamente o que suja a pasta.
+    """
+    import scripts.backup as backup
+
+    monkeypatch.setattr(backup, "PASTA_DOS_BACKUPS", str(tmp_path / "backups"))
+
+
+@pytest.fixture(autouse=True)
 def limites_zerados():
     """O rate limit conta por IP, e no TestClient todo teste vem do mesmo IP.
 

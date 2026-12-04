@@ -50,7 +50,7 @@ def test_sem_natureza_tudo_e_consumo_e_nada_muda(m, moto):
     assert (c["custo_de_vida"], c["aquisicoes"], c["financeiro"]) == (8118.69, 0.0, 0.0)
 
 
-def test_entrada_e_aquisicao_e_financiamento_e_financeiro(m, moto):
+def test_entrada_e_aquisicao_e_financiamento_e_financeiro(m, moto, monkeypatch):
     antes = caixa(m)
     r = m.c.patch(f"/transactions/{moto['entrada']['id']}", json={"nature": "asset_acquisition"})
     assert r.status_code == 200, r.text
@@ -67,7 +67,8 @@ def test_entrada_e_aquisicao_e_financiamento_e_financeiro(m, moto):
     assert (s["expense"], s["consumption"], s["asset_acquisition"], s["financial"]) == (
         8118.69, 500.61, 7000.0, 618.08)
 
-    # A próxima baixa já nasce financeiro.
+    # A próxima baixa já nasce financeiro (registrada no dia em que é paga).
+    monkeypatch.setattr("app.planejamento.hoje", lambda: D(2026, 11, 5))
     assert m.pagar(moto["hunter"]["id"], 2, D(2026, 11, 5)).status_code == 200
     assert caixa(m, 2026, 11)["financeiro"] == 618.08
 

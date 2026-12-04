@@ -22,6 +22,7 @@ from sqlmodel import Session
 
 from app import planejamento
 from app.dominio import contas as dominio_contas
+from app.dominio.dinheiro import arredondar, somar
 from app.dominio import tempo
 from app.escopo import consulta
 from app.models import (
@@ -153,7 +154,7 @@ def resumo(session: Session, dono: User, year: int, month: int) -> AssetSummary:
                 snapshot_id=snap.id if snap and indice(snap.year, snap.month) == target else None,
                 value=value,
                 previous=previous,
-                change=value - previous,
+                change=arredondar(value - previous),
                 as_of=f"{snap.year}-{snap.month:02d}" if snap else None,
                 reconciliation_note=(
                     snap.reconciliation_note if snap and indice(snap.year, snap.month) == target else None
@@ -185,8 +186,8 @@ def resumo(session: Session, dono: User, year: int, month: int) -> AssetSummary:
     # ---------- Contas ----------
     contas = contas_no_mes(session, dono, year, month)
     antes_por_conta = {s.conta.id: s.saldo for s in contas_no_mes(session, dono, *anterior)}
-    contas_total = sum(s.saldo for s in contas if s.saldo is not None)
-    contas_antes = sum(v for v in antes_por_conta.values() if v is not None)
+    contas_total = somar(s.saldo for s in contas if s.saldo is not None)
+    contas_antes = somar(v for v in antes_por_conta.values() if v is not None)
 
     # ---------- Variação do mês (regra única; a tela não recalcula) ----------
     # Cadastro não é crescimento: ativo com o primeiro saldo neste mês e conta
@@ -198,23 +199,27 @@ def resumo(session: Session, dono: User, year: int, month: int) -> AssetSummary:
         for i in items
         if not i.stale and i.previous == 0 and i.value != 0 and i.as_of == f"{year}-{month:02d}"
     ) + sum(s.saldo for s in contas if s.saldo is not None and antes_por_conta.get(s.conta.id) is None)
-    net_worth = total_assets - total_liabilities + contas_total
-    previous_net_worth = prev_assets - prev_liabilities + contas_antes
+    # Totais ao centavo na saída: somados em float, três saldos de 0,10 davam
+    # 0.30000000000000004 no JSON.
+    net_worth = somar([total_assets, -total_liabilities, contas_total])
+    previous_net_worth = somar([prev_assets, -prev_liabilities, contas_antes])
+    for c in by_class.values():
+        c.value, c.previous = arredondar(c.value), arredondar(c.previous)
 
     return AssetSummary(
         year=year,
         month=month,
         items=items,
         by_class=by_class,
-        assets=total_assets,
-        liabilities=total_liabilities,
+        assets=arredondar(total_assets),
+        liabilities=arredondar(total_liabilities),
         net_worth=net_worth,
         previous_net_worth=previous_net_worth,
-        variation=None if stale_count else round(net_worth - previous_net_worth - novos, 2),
-        new_total=round(novos, 2),
+        variation=None if stale_count else somar([net_worth, -previous_net_worth, -novos]),
+        new_total=arredondar(novos),
         stale_count=stale_count,
-        stale_assets=stale_assets,
-        stale_liabilities=stale_liabilities,
+        stale_assets=arredondar(stale_assets),
+        stale_liabilities=arredondar(stale_liabilities),
         accounts=[
             AccountPatrimonyItem(
                 account_id=s.conta.id, name=s.conta.name, type=s.conta.type, restricted=s.conta.restricted,
@@ -222,6 +227,6 @@ def resumo(session: Session, dono: User, year: int, month: int) -> AssetSummary:
             )
             for s in contas if s.saldo is not None or not s.conta.archived
         ],
-        accounts_total=round(contas_total, 2),
-        previous_accounts_total=round(contas_antes, 2),
+        accounts_total=contas_total,
+        previous_accounts_total=contas_antes,
     )

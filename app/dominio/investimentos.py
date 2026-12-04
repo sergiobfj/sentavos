@@ -27,6 +27,7 @@ from fastapi import HTTPException
 from sqlmodel import Session, SQLModel
 
 from app.cartao import limites_do_mes
+from app.dominio.dinheiro import arredondar
 from app.dominio import patrimonio
 from app.dominio.auditoria import registrar as auditar
 from app.dominio.contas import conta_valida
@@ -86,7 +87,7 @@ def registrar(session: Session, dono: User, dados: InvestmentMovementCreate, ato
         raise HTTPException(status_code=400, detail=f"{ativo.name} não é investimento (renda fixa, variável ou cripto).")
     if dados.amount is None or dados.amount <= TOLERANCIA:
         raise HTTPException(status_code=400, detail="O valor do movimento precisa ser maior que zero.")
-    valor = round(dados.amount, 2)
+    valor = arredondar(dados.amount)
     tipo = InvestmentMovementType(dados.type)
     conta_id = conta_valida(session, dono, dados.account_id)
     transacao: Transaction | None = None
@@ -163,7 +164,7 @@ def sincronizar_lancamento(session: Session, dono: User, transacao: Transaction)
     aporte = transacao.amount_paid > 0
     if aporte != (InvestmentMovementType(mov.type) == InvestmentMovementType.CONTRIBUTION):
         raise HTTPException(status_code=409, detail="Trocar o sinal transformaria aporte em resgate (ou o contrário).")
-    mov.amount = round(abs(transacao.amount_paid), 2)
+    mov.amount = arredondar(abs(transacao.amount_paid))
     mov.date = transacao.date
     mov.account_id = transacao.account_id
     session.add(mov)

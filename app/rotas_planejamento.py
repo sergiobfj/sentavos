@@ -30,8 +30,9 @@ from app import planejamento
 from app.auth import exigir_escrita, require_user
 from app.cartao import avancar_meses, limites_do_mes
 from app.database import get_session
-from app.dominio import natureza, classificacao
+from app.dominio import classificacao, natureza, sobra
 from app.dominio.contas import conta_valida
+from app.dominio.dinheiro import arredondar, dec
 from app.escopo import buscar, consulta, exigir
 from app.models import (
     AbaterOcorrencia,
@@ -427,16 +428,25 @@ def pagar_ocorrencia(
     _exigir_em_aberto(session, dono, c, numero)
     categoria = _categoria_do_compromisso(session, dono, c.category_id)
 
-    valor = dados.amount if dados.amount is not None else c.amount
+    # Sem valor informado, paga o da parcela: o valor registrado é o centavo
+    # dela (política única, dominio/dinheiro.py), o mesmo que a tela mostra.
+    valor = dados.amount if dados.amount is not None else arredondar(c.amount)
     if valor <= 0:
         raise HTTPException(status_code=400, detail="O valor pago precisa ser maior que zero.")
+    if dados.date and dados.date > planejamento.hoje():
+        # Baixa é pagamento feito. Agendada com data futura, ela marcava a
+        # ocorrência como paga e tirava a saída da projeção antes de o dinheiro sair.
+        raise HTTPException(
+            status_code=400,
+            detail="A baixa não pode ter data futura. Registre-a no dia em que o pagamento sair.",
+        )
 
     rot = planejamento.rotulo(c, numero)
     lancamento = Transaction(
         user_id=dono.id,
         date=dados.date or planejamento.hoje(),
         description=c.description + (f" {rot}" if rot else ""),
-        amount_planned=c.amount,
+        amount_planned=arredondar(c.amount),
         amount_paid=valor,
         note=_opcional(dados.note, 500),
         category_id=c.category_id,
@@ -711,7 +721,8 @@ def _ler_reservas(session: Session, dono: User, reservas: list[Provision]) -> li
             status = "ativa"
         saida.append(
             ProvisionRead(
-                **p.model_dump(exclude={"user_id", "created_at"}),
+                **p.model_dump(exclude={"user_id", "created_at", "amount"}),
+                amount=arredondar(p.amount),  # ao centavo, como toda resposta
                 status=status,
                 commitment_description=c.description if c else None,
                 occurrence_label=planejamento.rotulo(c, p.commitment_no) if c and p.commitment_no else None,
@@ -848,7 +859,9 @@ def _ler_cenario(session: Session, dono: User, s: Scenario) -> ScenarioRead:
         .where(ScenarioItem.scenario_id == s.id)
         .order_by(ScenarioItem.date, ScenarioItem.id)
     ).all()
-    return ScenarioRead(id=s.id, name=s.name, note=s.note, created_at=s.created_at, items=list(itens))
+    # Cópias de leitura com o valor ao centavo (o objeto da sessão não é tocado).
+    lidos = [ScenarioItem(**i.model_dump(exclude={"amount"}), amount=arredondar(i.amount)) for i in itens]
+    return ScenarioRead(id=s.id, name=s.name, note=s.note, created_at=s.created_at, items=lidos)
 
 
 def _nome_do_cenario(bruto: str | None) -> str:
@@ -1096,7 +1109,9 @@ def planejar_mes(
     mês corrente, mesmo devolvendo só o pedido.
     """
     cenario, hipoteses = _hipoteses(session, dono, scenario_id)
-    return _so_o_mes(_planejar(session, dono, (year, month), hipoteses, cenario), year, month)
+    resposta = _so_o_mes(_planejar(session, dono, (year, month), hipoteses, cenario), year, month)
+    resposta.sobra = sobra.do_mes(session, dono, resposta, year, month)
+    return resposta
 
 
 class HipoteseAvulsa(ScenarioItemCreate):
@@ -1129,7 +1144,9 @@ def simular(
     resposta = _planejar(
         session, dono, (pedido.year, pedido.month), hipoteses + list(pedido.extras), cenario
     )
-    return _so_o_mes(resposta, pedido.year, pedido.month)
+    resposta = _so_o_mes(resposta, pedido.year, pedido.month)
+    resposta.sobra = sobra.do_mes(session, dono, resposta, pedido.year, pedido.month)
+    return resposta
 
 
 @router_planejamento.get("/planning/compare")
@@ -1146,13 +1163,16 @@ def comparar(
     hipotese = _so_o_mes(
         _planejar(session, dono, (year, month), hipoteses, cenario), year, month
     ).months[0]
-    campos = ("projected", "expense", "income", "reserved", "available")
+    # `confirmed_available` é a sobra confirmada (hipótese de cenário entra,
+    # item estimado não): é ela que as telas de simulação mostram, na mesma
+    # base do herói do Planejamento e do Meu mês.
+    campos = ("projected", "expense", "income", "reserved", "available", "confirmed_available")
     return {
         "scenario_id": cenario.id,
         "scenario_name": cenario.name,
         "base": base,
         "scenario": hipotese,
-        "diff": {c: round(getattr(hipotese, c) - getattr(base, c), 2) for c in campos},
+        "diff": {c: arredondar(dec(getattr(hipotese, c)) - dec(getattr(base, c))) for c in campos},
     }
 
 

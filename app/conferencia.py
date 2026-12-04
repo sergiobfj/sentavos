@@ -22,6 +22,7 @@ import unicodedata
 from sqlmodel import Session, SQLModel
 
 from app.cartao import limites_do_mes
+from app.dominio.dinheiro import centavos
 from app.escopo import consulta
 from app.faturas import totais
 from app.models import (
@@ -75,9 +76,12 @@ def palavras(texto: str | None) -> set[str]:
 def _pontos_de_valor(alvo: float | None, valor: float | None) -> tuple[float, str | None]:
     if alvo is None or valor is None or alvo <= 0:
         return 0.0, None
-    diferenca = abs(abs(valor) - alvo)
+    # Em centavos inteiros: em float, |0.30 − 0.29| = 0.010000000000000009 passava
+    # do limite e |10.01 − 10.00| ficava dentro. Até 1 centavo é "mesmo valor".
+    diferenca_c = abs(abs(centavos(valor)) - centavos(alvo))
+    diferenca = diferenca_c / 100
     relativa = diferenca / alvo
-    if diferenca <= 0.01:
+    if diferenca_c <= 1:
         return 3.0, "mesmo valor"
     if relativa <= 0.02:
         return 2.0, f"valor quase igual (diferença de R$ {diferenca:.2f})".replace(".", ",")
@@ -223,6 +227,11 @@ def candidatos(
             )
         ).all():
             total, pago, _ = agregados.get(f.id, (0.0, 0.0, 0))
+            if total is None:
+                # Fatura aberta sem itens nem valor informado ("informar depois"):
+                # sem total não há valor a comparar. Antes, `None - pago` dava 500
+                # e travava a conferência do mês inteiro.
+                continue
             melhor = max(
                 (_pontos_de_valor(item.amount, total), _pontos_de_valor(item.amount, total - pago)),
                 key=lambda x: x[0],

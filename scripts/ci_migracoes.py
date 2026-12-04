@@ -10,6 +10,17 @@
    contagens: migrar não pode mudar o que os dados dizem.
 
 Nenhum dado real entra aqui. O ensaio com a cópia da produção é do release.
+
+Por que a fixture é completada antes de carregar: num banco vazio a 0001
+monta as tabelas com `create_all` (o modelo de hoje), qualquer que seja a
+revisão alvo, e as migrações seguintes só conferem que a coluna já existe.
+Os dois bancos daqui nascem assim, inclusive o "0007". Coluna NOT NULL que o
+modelo preenche só no Python, sem `server_default` — `due_unknown`, desde a
+0016 —, fica sem default nesses bancos, e a fixture de 0007 não a tem. (Num
+banco que já existia, como o da produção, é a própria 0016 que cria a coluna
+com default false.) A cópia da fixture recebe nessas colunas o default do
+modelo, o mesmo valor que a aplicação grava; coluna obrigatória sem default
+no modelo falha aqui, à vista.
 """
 
 import json
@@ -67,6 +78,34 @@ def contagens(url: str) -> dict[str, int]:
     return r
 
 
+def fixture_completa(url: str, destino: str) -> dict:
+    """Cópia da fixture com as colunas NOT NULL sem default no banco (e ausentes
+    da fixture) preenchidas pelo default do modelo. Devolve o que preencheu."""
+    from sqlmodel import SQLModel
+
+    from app import models  # noqa: F401  (popula o metadata; não abre conexão)
+
+    dados = json.load(open(FIXTURE, encoding="utf-8"))
+    e = sa.create_engine(url)
+    inspetor = sa.inspect(e)
+    preenchidas = {}
+    for tabela, linhas in dados.items():
+        if not isinstance(linhas, list) or not linhas or not inspetor.has_table(tabela):
+            continue
+        presentes = set().union(*linhas)
+        for col in inspetor.get_columns(tabela):
+            if col["name"] in presentes or col["nullable"] or col.get("default") is not None:
+                continue
+            padrao = SQLModel.metadata.tables[tabela].c[col["name"]].default
+            assert padrao is not None and padrao.is_scalar, f"{tabela}.{col['name']}: obrigatória e sem default"
+            for linha in linhas:
+                linha[col["name"]] = padrao.arg
+            preenchidas[f"{tabela}.{col['name']}"] = padrao.arg
+    e.dispose()
+    json.dump(dados, open(destino, "w", encoding="utf-8"))
+    return preenchidas
+
+
 def main() -> int:
     base = sys.argv[1].rstrip("/")
     alembic = ["-m", "alembic"]
@@ -82,13 +121,18 @@ def main() -> int:
     print("   ok, head =", head, flush=True)
 
     print("== fixture 0007 → head × fixture carregada direto em head", flush=True)
-    migrado = recriar(base, "ci_migrado")
-    rodar(migrado, *alembic, "upgrade", BASE_DA_FIXTURE)
-    rodar(migrado, "-m", "scripts.regressao", "carregar", str(FIXTURE))
-    rodar(migrado, *alembic, "upgrade", "head")
-    direto = recriar(base, "ci_direto")
-    rodar(direto, *alembic, "upgrade", "head")
-    rodar(direto, "-m", "scripts.regressao", "carregar", str(FIXTURE))
+    with tempfile.TemporaryDirectory() as tmp:
+        migrado = recriar(base, "ci_migrado")
+        rodar(migrado, *alembic, "upgrade", BASE_DA_FIXTURE)
+        completa = os.path.join(tmp, "fixture_migrado.json")
+        print("   fixture completada (migrado):", fixture_completa(migrado, completa), flush=True)
+        rodar(migrado, "-m", "scripts.regressao", "carregar", completa)
+        rodar(migrado, *alembic, "upgrade", "head")
+        direto = recriar(base, "ci_direto")
+        rodar(direto, *alembic, "upgrade", "head")
+        completa = os.path.join(tmp, "fixture_direto.json")
+        print("   fixture completada (direto):", fixture_completa(direto, completa), flush=True)
+        rodar(direto, "-m", "scripts.regressao", "carregar", completa)
 
     esperado = {t: len(v) for t, v in json.load(open(FIXTURE, encoding="utf-8")).items() if isinstance(v, list)}
     c_migrado, c_direto = contagens(migrado), contagens(direto)

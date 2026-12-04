@@ -3,6 +3,7 @@
 O inventário real e os planos com dados pessoais ficam fora do Git.
 """
 import datetime as dt
+from pathlib import Path
 
 import pytest
 from sqlmodel import select
@@ -119,7 +120,7 @@ def case(client, session, dono, monkeypatch):
 
 
 @pytest.mark.parametrize('removed',[False,True])
-def test_reconciliacao_direcionada_preserva_caixa_parcelas_e_idempotencia(case, removed):
+def test_reconciliacao_direcionada_preserva_caixa_parcelas_e_idempotencia(case, removed, tmp_path):
     w=case; s=w['session']; c=w['client']; get=w['get']
     if removed:
         assert c.delete(f"/reconciliation/{w['old']}").status_code==200
@@ -131,6 +132,8 @@ def test_reconciliacao_direcionada_preserva_caixa_parcelas_e_idempotencia(case, 
     assert fingerprint(s,w['dono'])==original  # seco nem avança dados/auditoria
     report=w['apply'](plan)
     assert report['backup'] and report['backup_sha256']
+    # O backup do teste fica no diretório temporário dele, nunca em backups/ do repositório.
+    assert Path(report['backup']).parent == tmp_path / 'backups'
     assert fingerprint(s,w['dono'])!=original
     after=get('/budgets/summary?year=2026&month=10')['caixa']
     assert before==after
