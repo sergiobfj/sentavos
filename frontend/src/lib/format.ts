@@ -20,18 +20,48 @@ export function formatDate(iso: string): string {
   });
 }
 
-// Devolve null pra campo vazio ou lixo, que os endpoints tratam como "sem valor".
+// Devolve null pra campo vazio ou valor que não dá pra ler com segurança, que
+// os endpoints tratam como "sem valor". Regras do jeito brasileiro de digitar:
+//   - com vírgula, ela é o decimal e os pontos são milhar: "1.234,56";
+//   - só pontos em grupos de três é milhar: "1.500" é mil e quinhentos (antes
+//     virava R$ 1,50 — o erro que a auditoria de dez/2026 achou);
+//   - um ponto com 1 ou 2 dígitos depois é decimal de teclado numérico: "15.9";
+//   - mais de 2 casas decimais é ambíguo ("1,234"): null, nunca adivinhar.
 export function parseMoney(value: string): number | null {
-  const raw = value.trim();
+  const raw = value.trim().replace(/^R\$/i, "").replace(/\s/g, "");
   if (raw === "") return null;
-  // Se tem vírgula, ela é o decimal e o ponto é milhar ("1.234,56"). Sem
-  // vírgula, o ponto é o decimal ("1234.56") — é como sai do teclado numérico.
-  const normalized = raw.includes(",") ? raw.replace(/\./g, "").replace(",", ".") : raw;
-  const n = Number(normalized);
-  return Number.isFinite(n) ? n : null;
+  const negativo = /^[-−]/.test(raw);
+  const corpo = raw.replace(/^[-−]/, "");
+  let normalizado: string;
+  if (corpo.includes(",")) {
+    const partes = corpo.split(",");
+    if (partes.length !== 2) return null;
+    const [inteiro, decimal] = partes;
+    if (inteiro !== "" && !/^\d+$/.test(inteiro) && !/^\d{1,3}(\.\d{3})+$/.test(inteiro)) return null;
+    normalizado = `${inteiro.replace(/\./g, "") || "0"}.${decimal}`;
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(corpo)) {
+    normalizado = corpo.replace(/\./g, "");
+  } else {
+    normalizado = corpo;
+  }
+  if (!/^\d+(\.\d{1,2})?$/.test(normalizado)) return null;
+  const n = Number(normalizado);
+  if (!Number.isFinite(n)) return null;
+  return negativo ? -n : n;
 }
 
 // "2026-05" -> "mai/2026". É o formato que o backend usa no as_of dos saldos.
+// Número -> texto de campo editável, ao centavo e no formato que o parseMoney
+// aceita. `String(x).replace(".", ",")` quebrava com o resto de uma subtração em
+// float: 100.10 − 33.37 = 66.72999999999999, que o parseMoney recusa (mais de 2
+// casas) e o formulário mandava 0. Inteiro continua sem casas ("550"), como antes.
+// O Intl arredonda meio-centavo para longe do zero, como o backend (em_centavos).
+const CAMPO = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 0, maximumFractionDigits: 2, useGrouping: false });
+export function valorParaCampo(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "";
+  return CAMPO.format(value + 0); // + 0 transforma -0 em 0
+}
+
 export function formatYm(ym: string): string {
   const [y, m] = ym.split("-").map(Number);
   if (!y || !m) return ym;

@@ -12,7 +12,7 @@ import {
   useUpdateCommitment,
 } from "../../lib/queries";
 import { ApiError } from "../../lib/api";
-import { formatMesPorExtenso, formatMoney, parseMoney, todayIso } from "../../lib/format";
+import { formatMesPorExtenso, formatMoney, parseMoney, todayIso, valorParaCampo } from "../../lib/format";
 import type { Finalidade, Natureza } from "../../lib/types";
 import type { CommitmentCreate, CommitmentDetail } from "../../lib/tiposPlanejamento";
 
@@ -60,7 +60,7 @@ export default function CompromissoForm({
   );
   const [descricao, setDescricao] = useState(base.description ?? "");
   const [categoria, setCategoria] = useState<number | null>(base.category_id ?? null);
-  const [valor, setValor] = useState(base.amount != null ? String(base.amount).replace(".", ",") : "");
+  const [valor, setValor] = useState(valorParaCampo(base.amount));
   const [repeticao, setRepeticao] = useState<Repeticao>(
     base.installments != null ? "parcelado" : editando || inicial?.installments === null ? "recorrente" : "parcelado"
   );
@@ -74,8 +74,8 @@ export default function CompromissoForm({
   const [natureza, setNatureza] = useState<Natureza | null>((base.nature as Natureza | null) ?? null);
   const [classeDespesa, setClasseDespesa] = useState<"fixed" | "variable" | null>(base.expense_class ?? null);
   const [instituicao, setInstituicao] = useState(base.institution ?? "");
-  const [total, setTotal] = useState(base.total_amount != null ? String(base.total_amount).replace(".", ",") : "");
-  const [entrada, setEntrada] = useState(base.down_payment != null ? String(base.down_payment).replace(".", ",") : "");
+  const [total, setTotal] = useState(valorParaCampo(base.total_amount));
+  const [entrada, setEntrada] = useState(valorParaCampo(base.down_payment));
   const [meio, setMeio] = useState(base.payment_hint ?? "");
   const [nota, setNota] = useState(base.note ?? "");
   const [apagando, setApagando] = useState(false);

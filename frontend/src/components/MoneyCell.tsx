@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { parseMoney } from "../lib/format";
+import { parseMoney, valorParaCampo } from "../lib/format";
 
 // Campo de dinheiro editável dentro de uma tabela: digita, sai do campo, salva.
 // Usado pela meta do Orçamento e pelo saldo do Patrimônio — as duas telas têm
@@ -20,7 +20,7 @@ export default function MoneyCell({
   pending?: boolean;
   onCommit: (amount: number | null) => void;
 }) {
-  const savedText = saved != null ? String(saved).replace(".", ",") : "";
+  const savedText = valorParaCampo(saved);
   const [value, setValue] = useState(savedText);
 
   // Trocar de mês remonta a linha com outro valor salvo; sem isso o input
@@ -29,6 +29,12 @@ export default function MoneyCell({
 
   function commit() {
     const amount = parseMoney(value);
+    // Texto que não é valor ("1,234", "abc"): volta ao que estava salvo. Antes
+    // ele virava null, que aqui significa "esvaziar" — e apagava o saldo.
+    if (amount === null && value.trim() !== "") {
+      setValue(savedText);
+      return;
+    }
     // Campo vazio e nada gravado: não há o que salvar.
     if (amount === null && saved == null) {
       setValue("");

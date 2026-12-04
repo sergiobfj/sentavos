@@ -281,6 +281,11 @@ export interface InvoicePayment {
 
 export interface InvoiceDetail extends Invoice {
   statement_items?: {id:number; description:string; amount:number; finalidade:Finalidade}[];
+  // Lançamentos cobrados na fatura sem a compra que os explicaria. A API não
+  // os cria; quando existem (script, banco editado), entram no total e aparecem
+  // aqui para a composição não ficar menor que o total sem aviso.
+  unlinked_items?: {transaction_id:number; date:string; description:string; amount:number; planned:boolean; category_name:string; reason:string}[];
+  unlinked_total?: number;
   responsibility_totals?: Record<string,number>;
   items_total?: number;
   discrepancy?: number | null;

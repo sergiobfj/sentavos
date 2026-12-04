@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ContasSheet } from "../components/planejamento/Folhas";
 import Modal from "../components/Modal";
+import SobraCalculo, { resumoAConferir } from "../components/planejamento/SobraCalculo";
 import { EntryEditor, LoadError, MonthGroup, SectionTitle, Summary, transactionLine, type FinancialLine } from "../components/essencial/Common";
 import { useCategories, useMonthSummary, useTransactions } from "../lib/queries";
 import { useAuth } from "../lib/auth";
@@ -37,24 +38,24 @@ export default function MeuMes() {
   const total=(ts:Transaction[])=>ts.reduce((n,t)=>n+(t.amount_paid??0),0);
   const due=(items:PlanoItem[])=>items.reduce((n,i)=>n+i.remaining,0);
   const day=r?.balance_date?`${r.balance_date.slice(8,10)}/${r.balance_date.slice(5,7)}`:null;
-  const reserveLines:FinancialLine[]=(r?.month.reserves??[]).filter(i=>i.source==="aporte").map(i=>({key:i.key,description:i.description,date:`${r!.month.year}-${String(r!.month.month).padStart(2,"0")}-01`,value:i.amount,status:"A investir",onClick:()=>navigate("/investimentos")}));
+  const reserveLines:FinancialLine[]=(r?.month.reserves??[]).filter(i=>i.source==="aporte").map(i=>({key:i.key,description:i.description,date:`${r!.month.year}-${String(r!.month.month).padStart(2,"0")}-01`,value:i.amount,status:"A investir",onClick:()=>navigate("/carteira/investimentos")}));
   const error=summary.error||transactions.error||categories.error;
   if(error) return <LoadError error={error} retry={()=>{summary.refetch();transactions.refetch();categories.refetch();}}/>;
   if(!r||!transactions.data||!categories.data) return <div className="loading" role="status">Carregando mês…</div>;
   return <div className="e-month">
     <div className="e-lead">
-      <section className="e-primary" aria-labelledby="e-money-label"><p id="e-money-label">Tenho agora</p><strong className="tnum">{r.money_now==null?"—":formatMoney(r.money_now)}</strong><button className="e-subtle" onClick={()=>setSheet("contas")}>{r.bank_observation?`${r.bank_observation.name} · saldo observado em ${r.bank_observation.date.slice(8,10)}/${r.bank_observation.date.slice(5,7)} · ver contas`: <>{day?`${r.balance_kind==="calculado"?"Calculado desde":"Saldo observado em"} ${day} · `:""}{r.balance_pending||r.balance_stale?"Atualização pendente":day?"ver contas":"Informar saldo das contas"}</>} ›</button></section>
-      <section className="e-projection" aria-labelledby="e-projection-label"><p id="e-projection-label">Vai sobrar</p><button onClick={()=>setSheet("calculo")} disabled={!r} className="e-projection-value tnum">{r?.projected==null?"—":formatMoney(r.projected)} <span>›</span></button><small>{r?.reasons.length?(r.projected==null?(r.empty?"Aguardando informações":r.reasons[0]):"Previsão parcial · ver detalhes"):"Após receber, pagar e investir"}</small></section>
+      <section className="e-primary" aria-labelledby="e-money-label"><p id="e-money-label">Tenho agora</p><strong className="tnum">{r.money_now==null?"—":formatMoney(r.money_now)}</strong><button className="e-subtle" onClick={()=>setSheet("contas")}>{r.bank_observation?`${r.bank_observation.name} · saldo observado em ${r.bank_observation.date.slice(8,10)}/${r.bank_observation.date.slice(5,7)} · ver contas`: <>{day?`${r.balance_kind==="calculado"?"Calculado desde":"Saldo observado em"} ${day} · `:""}{r.plan.accounts.length===0?"Cadastre sua primeira conta":r.balance_pending||r.balance_stale?"Atualização pendente":day?"ver contas":"Informar saldo das contas"}</>} ›</button></section>
+      <section className="e-projection" aria-labelledby="e-projection-label"><p id="e-projection-label">Sobra confirmada</p><button onClick={()=>setSheet("calculo")} className="e-projection-value tnum">{r.sobra.confirmed==null?"—":formatMoney(r.sobra.confirmed)} <span>›</span></button><small>{r.sobra.confirmed==null?(r.empty?"Aguardando informações":r.sobra.reasons[0]??"Aguardando informações"):resumoAConferir(r.sobra)??(r.sobra.reasons.length?"Previsão parcial · ver detalhes":"Após receber, pagar e investir")}</small></section>
     </div>
     {(r.emergency_reserve!=null||!!r.earmarked)&&<Summary items={[
-      ...(r.emergency_reserve!=null?[{label:"Reserva de emergência",value:r.emergency_reserve,to:"/investimentos",note:"Separada da conta bancária"}]:[]),
+      ...(r.emergency_reserve!=null?[{label:"Reserva de emergência",value:r.emergency_reserve,to:"/carteira/investimentos",note:"Separada da conta bancária"}]:[]),
       {label:"Já separado para pagar",value:r.earmarked??0},
       {label:"Saldo sem destinação",value:r.unassigned},
     ]}/>}
     {!!r.earmarked&&<details className="e-note"><summary>Destinação do dinheiro separado</summary>{r.month.reserves.filter(i=>i.source==="reserva").map(i=><p key={i.key}>{i.description} · {formatMoney(i.amount)}</p>)}</details>}
     {r.balance_adjustments?.map(a=><p className="e-note" key={a.id}>{a.description}: {formatMoney(a.amount)} · conciliação do saldo observado, sem receita ou despesa.</p>)}
-    <Summary items={[{label:"A receber",value:r.empty?null:r.to_receive,text:"Nenhum lançamento"},{label:"A pagar",value:r.empty||r.invoices_unknown&&!r.to_pay?null:r.to_pay,text:r.invoices_unknown?"A preencher":"Nenhum lançamento",to:"/contas-a-pagar"},{label:"Investido no mês",value:r.empty?null:r.contributed,text:"Nenhum lançamento",to:"/investimentos"}]}/>
-    {!!r?.to_invest&&<Link className="e-to-invest" to="/investimentos"><span>A investir</span><b className="tnum">{formatMoney(r.to_invest)} ›</b></Link>}
+    <Summary items={[{label:"A receber",value:r.empty?null:r.to_receive,text:"Nenhum lançamento"},{label:"A pagar",value:r.empty||r.invoices_unknown&&!r.to_pay?null:r.to_pay,text:r.invoices_unknown?"A preencher":"Nenhum lançamento",to:"/contas-a-pagar"},{label:"Investido no mês",value:r.empty?null:r.contributed,text:"Nenhum lançamento",to:"/carteira/investimentos"}]}/>
+    {!!r?.to_invest&&<Link className="e-to-invest" to="/carteira/investimentos"><span>A investir</span><b className="tnum">{formatMoney(r.to_invest)} ›</b></Link>}
     {!!r?.to_check&&<Link className="e-review-link" to="/contas-a-pagar">A conferir {formatMoney(r.to_check)} · previsão parcial ›</Link>}
     <LoadError error={summary.error||transactions.error||categories.error}/>
     <SectionTitle title="Resumo do mês"/>
@@ -65,7 +66,7 @@ export default function MeuMes() {
       <MonthGroup title="Investimentos" mark="↗" value={r.empty?"Nenhum lançamento":`${formatMoney(r?.contributed??0)} aportado`} summary={`Aportado ${formatMoney(r?.contributed)} · Resgatado ${formatMoney(r?.redeemed)} · A investir ${formatMoney(r?.to_invest)}`} lines={[...reserveLines,...lines(invested,pending.filter(i=>i.category_type==="investment"))]}/>
     </div>
     {editing&&<EntryEditor transaction={editing} categories={categories.data??[]} onClose={()=>setEditing(null)}/>}
-    {sheet==="calculo"&&r&&<Modal title="Previsão do mês" onClose={()=>setSheet(null)}><div className="m-body e-calculation"><p>Saldo conhecido <b>{r.money_now==null?"—":formatMoney(r.month.opening)}</b></p><p>+ A receber <b>{formatMoney(r.to_receive)}</b></p><p>+ Resgates previstos <b>{formatMoney(r.month.items.filter(i=>i.direction==="entrada"&&i.category_type==="investment").reduce((n,i)=>n+i.remaining,0))}</b></p><p>− A pagar <b>{formatMoney(r.to_pay)}</b></p><p>− A investir <b>{formatMoney(r.to_invest)}</b></p>{r.month.reserved-r.to_invest>0&&<p>− Reservas existentes <b>{formatMoney(r.month.reserved-r.to_invest)}</b></p>}<p>Vai sobrar <b>{r.projected==null?"—":formatMoney(r.projected)}</b></p>{r.reasons.map(reason=><p className="e-note" key={reason}>{reason}</p>)}</div></Modal>}
+    {sheet==="calculo"&&r&&<Modal title="Sobra do mês" onClose={()=>setSheet(null)}><div className="m-body"><SobraCalculo sobra={r.sobra} onContas={()=>setSheet("contas")}/><p className="nota"><Link to="/planejamento">Abrir o planejamento do mês ›</Link></p></div></Modal>}
     {sheet==="contas"&&r&&<ContasSheet contas={r.plan.accounts} aviso={r.plan.balance_warning} period={{year:r.month.year,month:r.month.month}} podeEscrever={!sessao?.somenteLeitura} onClose={()=>setSheet(null)}/>}
   </div>;
 }

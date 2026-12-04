@@ -1,7 +1,8 @@
 import ContaPicker from "../components/ContaPicker";
 import { instanteSeHoje, lembrarConta, ultimaConta } from "../lib/tiposContas";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
+import GerenciarCartoes, { CardForm } from "../components/GerenciarCartoes";
 import Modal from "../components/Modal";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { IconeCartao, MarcaEditavel } from "../components/TransactionList";
@@ -17,7 +18,7 @@ import {
 import { useAuth } from "../lib/auth";
 import { ApiError } from "../lib/api";
 import { usePeriod } from "../lib/period";
-import { formatDate, formatDiaMes, formatMoney, parseMoney, todayIso } from "../lib/format";
+import { formatDate, formatDiaMes, formatMoney, parseMoney, todayIso, valorParaCampo } from "../lib/format";
 import {
   INVOICE_STATUS_LABEL,
   FINALIDADE_LABEL,
@@ -42,6 +43,10 @@ const COR_STATUS: Record<InvoiceStatus, string> = {
 export default function Invoices() {
   const [abertaId, setAbertaId] = useState<number | null>(null);
   const [newCard, setNewCard] = useState<CardInvoices | null>(null);
+  const [cadastrando, setCadastrando] = useState(false);
+  // A gestão de cartões veio de Configurações; ?gerenciar=1 abre a seção.
+  const [params] = useSearchParams();
+  const gerenciar = params.get("gerenciar") === "1";
   const { period } = usePeriod();
   const { sessao } = useAuth();
   const { data, isLoading, error } = useInvoicesSummary();
@@ -64,11 +69,14 @@ export default function Invoices() {
           Com um cartão, a compra vira gasto agora e só sai da conta quando você
           pagar a fatura.
         </div>
-        <div style={{ marginTop: "var(--s4)" }}>
-          <Link className="btn btn-primary" to="/configuracoes">
-            Cadastrar cartão
-          </Link>
-        </div>
+        {!sessao?.somenteLeitura && (
+          <div style={{ marginTop: "var(--s4)" }}>
+            <button type="button" className="btn btn-primary" onClick={() => setCadastrando(true)}>
+              Cadastrar cartão
+            </button>
+          </div>
+        )}
+        {cadastrando && <CardForm onClose={() => setCadastrando(false)} />}
       </div>
     );
   }
@@ -112,6 +120,11 @@ export default function Invoices() {
           </div>
         </>
       )}
+
+      <details open={gerenciar} className="e-settings-detail" style={{ marginTop: "var(--s4)" }}>
+        <summary>Gerenciar cartões</summary>
+        <GerenciarCartoes />
+      </details>
     </>
   );
 }
@@ -249,7 +262,7 @@ function DetalheFatura({ id, onVoltar }: { id: number; onVoltar: () => void }) {
                 <div className="t">{item.description}</div>
                 <div className="s">
                   {formatDiaMes(item.purchase_date)} · {item.category_name}{item.planned ? " · Compra prevista" : " · Compra no cartão"}
-                  {item.finalidade&&` · ${item.finalidade==="empresa"?"SECCO":FINALIDADE_LABEL[item.finalidade]}`}
+                  {item.finalidade&&` · ${FINALIDADE_LABEL[item.finalidade]}`}
                   {item.installments && (
                     <>
                       {" · "}
@@ -264,8 +277,9 @@ function DetalheFatura({ id, onVoltar }: { id: number; onVoltar: () => void }) {
           ))}
         </div>
       )}
-      {!!fatura.statement_items?.length&&<div className="list">{fatura.statement_items.map(item=><div className="row" key={`statement-${item.id}`}><div className="mid"><div className="t">{item.description}</div><div className="s">{item.finalidade==="empresa"?"SECCO":FINALIDADE_LABEL[item.finalidade]} · Composição informada da fatura</div></div><div className="amt tnum">{formatMoney(item.amount)}</div></div>)}</div>}
-      {!!Object.keys(fatura.responsibility_totals??{}).length&&<div className="card card-pad" style={{marginTop:"var(--s3)"}}>{Object.entries(fatura.responsibility_totals??{}).map(([key,value])=><div className="fatura-total" key={key}><span>{key==="empresa"?"SECCO":key==="familia"?"Família":key==="pessoal"?"Pessoal":"Não informado"}</span><b className="tnum">{formatMoney(value)}</b></div>)}</div>}
+      {!!fatura.statement_items?.length&&<div className="list">{fatura.statement_items.map(item=><div className="row" key={`statement-${item.id}`}><div className="mid"><div className="t">{item.description}</div><div className="s">{FINALIDADE_LABEL[item.finalidade]} · Composição informada da fatura</div></div><div className="amt tnum">{formatMoney(item.amount)}</div></div>)}</div>}
+      {!!Object.keys(fatura.responsibility_totals??{}).length&&<div className="card card-pad" style={{marginTop:"var(--s3)"}}>{Object.entries(fatura.responsibility_totals??{}).map(([key,value])=><div className="fatura-total" key={key}><span>{FINALIDADE_LABEL[key as keyof typeof FINALIDADE_LABEL] ?? "Não informado"}</span><b className="tnum">{formatMoney(value)}</b></div>)}</div>}
+      {!!fatura.unlinked_items?.length&&<><div className="list">{fatura.unlinked_items.map(item=><div className="row" key={`solto-${item.transaction_id}`}><div className="mid"><div className="t">{item.description}</div><div className="s">{item.category_name} · Lançamento sem compra</div></div><div className="amt tnum">{formatMoney(item.amount)}</div></div>)}</div><p className="hint" role="note">{fatura.unlinked_items.length === 1 ? "1 lançamento entra" : `${fatura.unlinked_items.length} lançamentos entram`} no total desta fatura sem uma compra no cartão por trás ({formatMoney(fatura.unlinked_total)}). Confira em Lançamentos.</p></>}
       {fatura.discrepancy!=null&&Math.abs(fatura.discrepancy)>=0.005&&<p className="hint" role="note">A conferir: itens somam {formatMoney(fatura.items_total)}; diferença de {formatMoney(Math.abs(fatura.discrepancy))} em relação ao total informado. Nenhum item foi ajustado.</p>}
 
       <div className="card card-pad" style={{ marginTop: "var(--s4)" }}>
@@ -372,7 +386,7 @@ function DesfazerPagamento({ id, valor }: { id: number; valor: number }) {
 }
 
 function ValorFatura({id,cardId,year,month,total,onClose}: {id?:number;cardId:number;year:number;month:number;total:number|null;onClose:()=>void}) {
-  const [value,setValue] = useState(total == null ? "" : String(total).replace(".",","));
+  const [value,setValue] = useState(valorParaCampo(total));
   const save = useSaveInvoice();
   const amount = value.trim() ? parseMoney(value) : null;
   return <Modal title="Valor da fatura" onClose={onClose}><form className="m-body" onSubmit={e=>{
@@ -384,6 +398,10 @@ function ValorFatura({id,cardId,year,month,total,onClose}: {id?:number;cardId:nu
   </form></Modal>;
 }
 
+function novoPedido(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 function PagarFatura({
   fatura,
   onClose,
@@ -393,10 +411,14 @@ function PagarFatura({
 }) {
   // Já vem com o restante preenchido: no uso normal a fatura é paga inteira, e
   // fazer a pessoa digitar de novo um número que o app já sabe é pedágio.
-  const [valor, setValor] = useState(String(fatura.remaining).replace(".", ","));
+  const [valor, setValor] = useState(valorParaCampo(fatura.remaining));
   const [data, setData] = useState(todayIso());
   // É aqui que o dinheiro do cartão sai de uma conta.
   const [contaId, setContaId] = useState<number | null>(ultimaConta());
+  // Um pedido por abertura do formulário: se o envio repetir (duplo clique,
+  // rede que caiu depois de o servidor gravar), a API reconhece e não paga de
+  // novo. Outro pagamento é outra abertura, com outro pedido.
+  const [pedido] = useState(novoPedido);
   const pagar = usePayInvoice();
 
   const numero = parseMoney(valor) ?? 0;
@@ -429,7 +451,7 @@ function PagarFatura({
           e.preventDefault();
           lembrarConta(contaId);
           pagar.mutate(
-            { id: fatura.id, amount: numero, date: data, account_id: contaId, occurred_at: instanteSeHoje(data) },
+            { id: fatura.id, amount: numero, date: data, account_id: contaId, occurred_at: instanteSeHoje(data), pedido },
             { onSuccess: onClose }
           );
         }}
@@ -467,6 +489,7 @@ function PagarFatura({
           <input
             id="p-data"
             type="date"
+            max={todayIso()}
             value={data}
             onChange={(e) => setData(e.target.value)}
           />

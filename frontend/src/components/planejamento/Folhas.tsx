@@ -4,6 +4,7 @@ import Modal from "../Modal";
 import MoneyCell from "../MoneyCell";
 import Segmentado from "../Segmentado";
 import { LinhaPlano, nomeDoMes, sinal } from "./comum";
+import SobraCalculo from "./SobraCalculo";
 import {
   useAddScenarioItem,
   useCreateScenario,
@@ -25,6 +26,7 @@ import type {
   PlanoMes,
   PlanoReserva,
   ScenarioItemKind,
+  SobraDoMes,
 } from "../../lib/tiposPlanejamento";
 
 /* O que sai da primeira camada mora aqui: a conta inteira, as listas, as
@@ -34,73 +36,20 @@ import type {
 
 export function CalculoSheet({
   mes,
-  contas,
-  confirmedAvailable,
+  sobra,
   onContas,
   onClose,
 }: {
   mes: PlanoMes;
-  contas: ContaPlanejamento[];
-  confirmedAvailable?: number | null;
+  /** Vem do backend (app/dominio/sobra.py), o mesmo objeto do Meu mês. */
+  sobra: SobraDoMes | null | undefined;
   onContas?: () => void;
   onClose: () => void;
 }) {
-  const incluidas = contas.filter((c) => c.included && !c.stale).length;
-  const estimatesExcluded = confirmedAvailable == null ? 0 : confirmedAvailable - mes.available;
   return (
     <Modal title={`Cálculo de ${nomeDoMes(mes.year, mes.month)}`} onClose={onClose}>
       <div className="m-body">
-        <ul className="conta-plano">
-          <li>
-            <span className="op" aria-hidden />
-            <span className="rot">
-              {mes.opening_source === "saldos" ? "Saldo atual" : "Começa o mês com"}
-              <small>
-                {mes.opening_source === "saldos"
-                  ? `${incluidas} ${incluidas === 1 ? "conta" : "contas"}`
-                  : "o que sobra do mês anterior"}
-                {onContas && mes.opening_source === "saldos" && (
-                  <> · <button type="button" className="link-inline" onClick={onContas}>editar</button></>
-                )}
-              </small>
-            </span>
-            <b className="v tnum">{formatMoney(mes.opening)}</b>
-          </li>
-          <li>
-            <span className="op">+</span>
-            <span className="rot">Entradas futuras</span>
-            <b className="v tnum">{formatMoney(mes.income)}</b>
-          </li>
-          <li>
-            <span className="op">−</span>
-            <span className="rot">Compromissos</span>
-            <b className="v tnum">{formatMoney(mes.expense)}</b>
-          </li>
-          <li className="parcial">
-            <span className="op">=</span>
-            <span className="rot">Saldo projetado</span>
-            <b className="v tnum">{formatMoney(mes.projected)}</b>
-          </li>
-          <li>
-            <span className="op">−</span>
-            <span className="rot">Reservado</span>
-            <b className="v tnum">{formatMoney(mes.reserved)}</b>
-          </li>
-          <li className="total">
-            <span className="op">=</span>
-            <span className="rot">{estimatesExcluded > 0.005 ? "Disponível com estimativas" : "Disponível"}</span>
-            <b className="v tnum">{formatMoney(mes.available)}</b>
-          </li>
-          {estimatesExcluded > 0.005 && <><li>
-            <span className="op">+</span>
-            <span className="rot">Saídas estimadas a conferir</span>
-            <b className="v tnum">{formatMoney(estimatesExcluded)}</b>
-          </li><li className="total">
-            <span className="op">=</span>
-            <span className="rot">Previsão com contas confirmadas</span>
-            <b className="v tnum">{formatMoney(confirmedAvailable!)}</b>
-          </li></>}
-        </ul>
+        {sobra ? <SobraCalculo sobra={sobra} onContas={onContas} /> : <p className="nota">Cálculo indisponível.</p>}
         <p className="nota">
           O que já entrou ou saiu está no saldo atual e não é somado de novo. Reservar não é
           gastar: o dinheiro reservado continua no patrimônio.
@@ -258,14 +207,16 @@ export function ContasSheet({
   const saldoDaConta = useInformarSaldo();
   const comContas = contas.some((c) => c.account_id != null);
   const ym = `${period.year}-${String(period.month).padStart(2, "0")}`;
-  const total = contas.filter((c) => c.included && !c.stale).reduce((s, c) => s + c.value, 0);
+  const consideradas = contas.filter((c) => c.included && !c.stale && c.quality !== "sem_saldo");
+  // Nenhuma conta com saldo informado: o total é desconhecido, não R$ 0,00.
+  const total = consideradas.length ? consideradas.reduce((s, c) => s + c.value, 0) : null;
   const erro = (atualizar.error || saldo.error || atualizarConta.error || saldoDaConta.error) as ApiError | null;
 
   return (
     <Modal title="Saldo considerado" onClose={onClose}>
       <div className="m-body">
         <div className="folha-total">
-          <b className="tnum">{formatMoney(total)}</b>
+          <b className="tnum">{total == null ? "—" : formatMoney(total)}</b>
           <span>{comContas ? "as contas livres que entram no mês" : "marque onde está o dinheiro que você usa no mês"}</span>
         </div>
         <ul className="lista-compacta">
@@ -402,12 +353,15 @@ function dataPadrao(mes: PlanoMes): string {
 /** "E se eu gastar isso?" — calcula enquanto digita e não grava nada. */
 export function SimularGastoSheet({
   mes,
+  sobra,
   cenarioId,
   podeEscrever,
   onSalvo,
   onClose,
 }: {
   mes: PlanoMes;
+  /** A sobra do mês sem a simulação (backend), para comparar com a simulada. */
+  sobra: SobraDoMes | null | undefined;
   cenarioId?: number | null;
   podeEscrever: boolean;
   onSalvo?: (cenarioId: number) => void;
@@ -443,8 +397,15 @@ export function SimularGastoSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [numero, data, tipo]);
 
-  const depois = numero > 0 ? simular.data?.months[0]?.available : undefined;
-  const diferenca = depois != null ? depois - mes.available : null;
+  // Os dois lados vêm do backend (sobra confirmada). A diferença é a mesma em
+  // qualquer base, então sem saldo informado ela ainda aparece.
+  const antes = sobra?.confirmed ?? null;
+  const simulado = numero > 0 ? simular.data : undefined;
+  const depois = simulado?.sobra?.confirmed ?? null;
+  const depoisDisponivel = simulado?.months[0]?.available;
+  const diferenca = simulado == null ? null
+    : antes != null && depois != null ? depois - antes
+    : depoisDisponivel != null ? depoisDisponivel - mes.available : null;
 
   function salvar() {
     if (cenarioId) {
@@ -467,7 +428,7 @@ export function SimularGastoSheet({
       title="Simular gasto"
       onClose={onClose}
       footer={
-        podeEscrever && depois != null ? (
+        podeEscrever && simulado != null ? (
           <button type="button" className="btn" disabled={criar.isPending || adicionar.isPending} onClick={salvar}>
             {cenarioId ? "Guardar nesta simulação" : "Salvar como simulação"}
           </button>
@@ -489,8 +450,8 @@ export function SimularGastoSheet({
         <ul className="conta-plano compacta">
           <li>
             <span className="op" aria-hidden />
-            <span className="rot">Disponível atual</span>
-            <b className="v tnum">{formatMoney(mes.available)}</b>
+            <span className="rot">Sobra confirmada</span>
+            <b className="v tnum">{antes != null ? formatMoney(antes) : "—"}</b>
           </li>
           <li>
             <span className="op" aria-hidden />

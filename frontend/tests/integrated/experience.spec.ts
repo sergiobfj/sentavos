@@ -91,7 +91,7 @@ test.describe.serial("Sentavos Essencial com PostgreSQL local e APIs reais",()=>
   test("5: encontra faturas e compromissos do próximo mês",async ({page})=>{
     await login(page);
     await page.getByRole("button",{name:"Próximo mês"}).click();
-    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Contas"}).click();
+    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"A pagar"}).click();
     await expect(page.locator(".e-bills")).toContainText("Fatura Nubank");
     await expect(page.locator(".e-summary")).toContainText("A pagar");
     await page.locator(".e-bill-row").filter({hasText:"Fatura Nubank"}).first().click();
@@ -102,7 +102,7 @@ test.describe.serial("Sentavos Essencial com PostgreSQL local e APIs reais",()=>
     await login(page);
     for (const month of ["Novembro", "Dezembro"]) {
       await page.getByRole("button",{name:"Próximo mês"}).click();
-      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Contas"}).click();
+      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"A pagar"}).click();
       await expect(page.locator(".e-bills")).toContainText("Abatida");
       await expect(page.locator(".e-bills")).toContainText(month.toLowerCase());
       await expect(page.locator(".e-bills")).not.toContainText("Hunter 350 · 3/48");
@@ -114,7 +114,7 @@ test.describe.serial("Sentavos Essencial com PostgreSQL local e APIs reais",()=>
 
   test("Contas separa Internet, Academia e emplacamento sem cobrar R$904 em outubro",async ({page})=>{
     await login(page);
-    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Contas"}).click();
+    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"A pagar"}).click();
     await expect(page.locator(".e-bills")).toContainText("Internet");
     await expect(page.locator(".e-bills")).toContainText("Academia");
     await expect(page.locator(".e-bills")).toContainText("Emplacamento Hunter");
@@ -137,7 +137,7 @@ test.describe.serial("Sentavos Essencial com PostgreSQL local e APIs reais",()=>
     const before = await (await request.get(`${apiBase}/transactions?year=2026&month=10`,{headers})).json() as {id:number}[];
     let createdId: number | null = null;
     try {
-      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Contas"}).click();
+      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"A pagar"}).click();
       await page.getByRole("button",{name:/Internet/}).click();
       await page.getByRole("dialog").getByRole("button",{name:"Já paguei"}).click();
       await page.locator("#bill-account").selectOption({index:1});
@@ -170,7 +170,7 @@ test.describe.serial("Sentavos Essencial com PostgreSQL local e APIs reais",()=>
     let commitmentId: number | null = null;
     const before = (await (await request.get(`${apiBase}/transactions?year=2026&month=10`,{headers})).json() as unknown[]).length;
     try {
-      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Contas"}).click();
+      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"A pagar"}).click();
       await page.getByRole("button",{name:/Internet/}).click();
       await page.getByRole("dialog").getByRole("button",{name:"Ainda vou pagar"}).click();
       await page.locator("#bill-due").fill("2026-10-27");
@@ -234,7 +234,8 @@ test.describe.serial("Sentavos Essencial com PostgreSQL local e APIs reais",()=>
 
   test("6 e 7: investimentos e comparação de três meses",async ({page})=>{
     await login(page);
-    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Investir"}).click();
+    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Carteira"}).click();
+    await page.getByRole("navigation",{name:"Seções da carteira"}).getByRole("link",{name:"Investimentos",exact:true}).click();
     await expect(page.getByText("Saldo conhecido em investimentos")).toBeVisible();
     await expect(page.getByText("Não apurado")).toBeVisible();
     await page.goto("/planejamento/proximos");
@@ -259,7 +260,7 @@ test.describe.serial("Sentavos Essencial com PostgreSQL local e APIs reais",()=>
     await login(page);
     const headers=await apiLogin(request);
     const before=(await(await request.get(`${apiBase}/transactions?year=2026&month=10`,{headers})).json()).length;
-    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Contas"}).click();
+    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"A pagar"}).click();
     await page.getByText("Simular antecipação da Hunter").click();
     await expect(page.locator(".e-advance-stages")).toContainText("R$ 668,96");
     await expect(page.locator(".e-advance-stages")).toContainText("R$ 2.088,96");

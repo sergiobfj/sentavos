@@ -29,15 +29,23 @@ test.describe.serial("Reinício e preenchimento manual",()=>{
     await page.screenshot({path:"../.local/reset-total-meu-mes.png",fullPage:true});
     const nav=page.getByRole("navigation",{name:"Navegação principal"});
     await expect(nav.getByRole("link")).toHaveCount(5);
-    for(const name of ["Lançamentos","Contas","Relatórios","Investir"]){
+    for(const name of ["Lançamentos","A pagar","Relatórios","Carteira"]){
       await nav.getByRole("link",{name,exact:true}).click();
+      await page.waitForLoadState("networkidle");
+      await expect(page.locator("main")).not.toContainText("Financiamento Hunter");
+      await expect(page.locator("main [role=alert]")).toHaveCount(0);
+    }
+    // A Carteira abre em Contas; as outras seções também não podem trazer resto do reset.
+    const secoes=page.getByRole("navigation",{name:"Seções da carteira"});
+    for(const name of ["Cartões","Investimentos","Patrimônio"]){
+      await secoes.getByRole("link",{name,exact:true}).click();
       await page.waitForLoadState("networkidle");
       await expect(page.locator("main")).not.toContainText("Financiamento Hunter");
       await expect(page.locator("main [role=alert]")).toHaveCount(0);
     }
   });
   test("fatura desconhecida, valor manual e pagamento real",async({page,request})=>{
-    await page.getByRole("navigation").getByRole("link",{name:"Contas",exact:true}).click();
+    await page.getByRole("navigation").getByRole("link",{name:"A pagar",exact:true}).click();
     await page.getByRole("link",{name:"Faturas ›",exact:true}).click();
     await page.locator(".fatura-linha").first().click();
     await expect(page.locator("main")).toContainText("A preencher");
@@ -70,7 +78,7 @@ test.describe.serial("Reinício e preenchimento manual",()=>{
       await page.getByRole("dialog").getByRole("button",{name:"Salvar",exact:true}).click();
       await expect(page.getByRole("dialog")).toHaveCount(0);
     }
-    await page.getByRole("navigation").getByRole("link",{name:"Contas",exact:true}).click();
+    await page.getByRole("navigation").getByRole("link",{name:"A pagar",exact:true}).click();
     await page.getByRole("button",{name:"Nova conta a pagar"}).click();
     await page.locator("#c-desc").fill("Conta manual após reset");
     await page.locator("#c-valor").fill("30,00");

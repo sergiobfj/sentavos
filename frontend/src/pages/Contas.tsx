@@ -1,7 +1,8 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import Modal from "../components/Modal";
 import Segmentado from "../components/Segmentado";
-import { Cabecalho, Linha } from "../components/planejamento/comum";
+import { Linha } from "../components/planejamento/comum";
 import {
   useAccountMovements,
   useAccountsSummary,
@@ -41,7 +42,10 @@ export default function Contas() {
   const podeEscrever = !sessao?.somenteLeitura;
   const [aberta, setAberta] = useState<FinancialAccount | null>(null);
   const [criando, setCriando] = useState(false);
-  const [transferindo, setTransferindo] = useState(false);
+  const [params] = useSearchParams();
+  // O "+" de lançamento manda pra cá com ?transferir=1: transferência não é
+  // receita nem despesa, então mora junto das contas, mas precisa estar a um toque.
+  const [transferindo, setTransferindo] = useState(() => params.get("transferir") === "1");
 
   if (isLoading) return <div className="skel" style={{ height: 320 }} />;
   if (error) return <div className="error-box">{(error as ApiError).message}</div>;
@@ -49,15 +53,21 @@ export default function Contas() {
 
   const agregado = data.accounts.find((c) => c.type === "reconciliation" && (c.balance ?? 0) > 0.005);
   const atual = aberta ? data.accounts.find((c) => c.id === aberta.id) ?? aberta : null;
+  // Sem conta, ou sem nenhum saldo informado, o total é ausência — não R$ 0,00.
+  const semSaldoInformado = !data.accounts.some((c) => c.balance != null);
 
   return (
     <>
-      <Cabecalho titulo="Contas e saldos" voltar="Configurações" voltarPara="/configuracoes" />
+      {/* Dentro da Carteira: o título e a navegação vêm do cabeçalho dela. */}
 
       <section className="hero plano-hero">
-        <div className="big tnum">{data.possible_overlap ? "—" : formatMoney(data.total)}</div>
+        <div className="big tnum">{data.possible_overlap || semSaldoInformado ? "—" : formatMoney(data.total)}</div>
         <div className="rot">
-          em contas{data.restricted > 0 && <> · {formatMoney(data.free)} livres, {formatMoney(data.restricted)} restritos</>}
+          {data.accounts.length === 0
+            ? "Cadastre sua primeira conta"
+            : semSaldoInformado
+              ? "Aguardando o saldo das contas"
+              : <>em contas{data.restricted > 0 && <> · {formatMoney(data.free)} livres, {formatMoney(data.restricted)} restritos</>}</>}
         </div>
         {data.without_balance_count > 0 && (
           <div className="nota">

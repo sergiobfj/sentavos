@@ -23,7 +23,7 @@ import {
 import { useAuth } from "../../lib/auth";
 import { ApiError, transactionsApi } from "../../lib/api";
 import { toYm } from "../../lib/period";
-import { formatDate, formatDiaMes, formatMoney, formatYm, parseMoney, todayIso } from "../../lib/format";
+import { formatDate, formatDiaMes, formatMoney, formatYm, parseMoney, todayIso, valorParaCampo } from "../../lib/format";
 import {
   CERTEZA_LABEL,
   OCORRENCIA_LABEL,
@@ -371,7 +371,7 @@ function OcorrenciaSheet({
   onClose: () => void;
 }) {
   const [acao, setAcao] = useState<Acao>(null);
-  const [valor, setValor] = useState(String(o.amount).replace(".", ","));
+  const [valor, setValor] = useState(valorParaCampo(o.amount));
   const [data, setData] = useState(o.due_date <= todayIso() ? o.due_date : todayIso());
   const [nota, setNota] = useState("");
   const [contaId, setContaId] = useState<number | null>(ultimaConta());
@@ -450,7 +450,7 @@ function OcorrenciaSheet({
               </div>
               <div className="field">
                 <label htmlFor="o-data">Data</label>
-                <input id="o-data" type="date" value={data} onChange={(e) => setData(e.target.value)} />
+                <input id="o-data" type="date" max={todayIso()} value={data} onChange={(e) => setData(e.target.value)} />
               </div>
             </div>
             <ContaPicker rotulo={entrada ? "Entrou em" : "Saiu de"} valor={contaId} aoEscolher={setContaId} />

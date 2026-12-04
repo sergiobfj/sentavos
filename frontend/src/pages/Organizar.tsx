@@ -23,7 +23,7 @@ import {
 import { usePeriod } from "../lib/period";
 import { useAuth } from "../lib/auth";
 import { ApiError } from "../lib/api";
-import { formatDate, formatDiaMes, formatMoney, parseMoney, todayIso } from "../lib/format";
+import { formatDate, formatDiaMes, formatMoney, parseMoney, todayIso, valorParaCampo } from "../lib/format";
 import type { Pendencia } from "../lib/tiposPlanejamento";
 import type { Category, Finalidade } from "../lib/types";
 import {
@@ -261,7 +261,7 @@ function ItemSheet({ item, podeEscrever, onClose }: { item: ReconciliationItem; 
         {aberto && item.kind === "saldo" && (
           <div className="aviso-box" style={{ marginTop: "var(--s3)" }}>
             Saldo observado não é lançamento: não vira receita nem despesa. Se quiser usá-lo,
-            lance os saldos das contas em <Link to="/patrimonio">Patrimônio</Link> — sem ajuste pra fazer bater.
+            lance os saldos das contas em <Link to="/carteira/patrimonio">Patrimônio</Link> — sem ajuste pra fazer bater.
           </div>
         )}
 
@@ -391,7 +391,7 @@ function LancamentoDoItem({ item, previsto, onClose }: { item: ReconciliationIte
   const { data: categorias } = useCategories();
   const [tipo, setTipo] = useState<"expense" | "income">(item.kind === "entrada" ? "income" : "expense");
   const [descricao, setDescricao] = useState(item.description);
-  const [valor, setValor] = useState(item.amount != null ? String(item.amount).replace(".", ",") : "");
+  const [valor, setValor] = useState(valorParaCampo(item.amount));
   const [data, setData] = useState(dataDoItem(item));
   const [categoria, setCategoria] = useState<number | null>(
     categoriaSugerida(categorias ?? [], item.category_hint, item.kind === "entrada" ? "income" : "expense")?.id ?? null

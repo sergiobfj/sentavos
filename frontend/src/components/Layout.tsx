@@ -10,9 +10,10 @@ import logo from "../assets/logo.png";
 const ABAS = [
   { to: "/", label: "Meu mês", end: true, icon: IconCasa },
   { to: "/lancamentos", label: "Lançamentos", icon: IconLista },
-  { to: "/contas-a-pagar", label: "Contas", icon: IconContas },
+  { to: "/contas-a-pagar", label: "A pagar", icon: IconContas },
   { to: "/relatorios", label: "Relatórios", icon: IconGrafico },
-  { to: "/investimentos", label: "Investir", icon: IconCarteira },
+  // Contas, cartões e faturas, investimentos e patrimônio: tudo dentro da Carteira.
+  { to: "/carteira", label: "Carteira", icon: IconCarteira },
 ];
 
 export default function Layout() {
@@ -56,8 +57,7 @@ export default function Layout() {
             </NavLink>
           ))}
           <div className="e-nav-divider" />
-          <NavLink to="/faturas">Cartões e faturas</NavLink>
-          <NavLink to="/patrimonio">Patrimônio</NavLink>
+          <NavLink to="/planejamento">Planejamento</NavLink>
           <NavLink to="/configuracoes"><IconEngrenagem /> Configurações</NavLink>
         </nav>
         <div className="foot">

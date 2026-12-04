@@ -12,7 +12,7 @@ import {
   useUpdateScenario,
 } from "../../lib/queries";
 import { ApiError } from "../../lib/api";
-import { formatMoney, parseMoney, todayIso } from "../../lib/format";
+import { formatMoney, parseMoney, todayIso, valorParaCampo } from "../../lib/format";
 import type { Period } from "../../lib/period";
 import type {
   PlanoItem,
@@ -34,17 +34,18 @@ export function dataDoMes(mes: PlanoMes): string {
   return mes.is_current ? todayIso() : `${mes.year}-${String(mes.month).padStart(2, "0")}-15`;
 }
 
-/** Uma simulação numa linha: o nome, quanto ela muda e o disponível dela. */
+/** Uma simulação numa linha: o nome, quanto ela muda e a sobra confirmada dela
+ *  (a mesma base do herói; a diferença vem pronta do backend). */
 export function LinhaSimulacao({ cenario, period, to }: { cenario: Scenario; period: Period; to: string }) {
   const { data } = useComparacao(period, cenario.id);
-  const diferenca = data ? data.diff.available : null;
+  const diferenca = data ? data.diff.confirmed_available ?? data.diff.available : null;
   return (
     <Linha
       rotulo={cenario.name}
-      legenda={diferenca == null ? "…" : Math.abs(diferenca) < 0.005 ? "nada muda neste mês" : `${sinal(diferenca)} no disponível`}
+      legenda={diferenca == null ? "…" : Math.abs(diferenca) < 0.005 ? "nada muda neste mês" : `${sinal(diferenca)} na sobra confirmada`}
       tom={diferenca != null && diferenca < -0.005 ? "neg" : undefined}
-      valor={data ? formatMoney(data.scenario.available) : undefined}
-      legendaValor={data ? "disponível" : undefined}
+      valor={data ? formatMoney(data.scenario.confirmed_available ?? data.scenario.available) : undefined}
+      legendaValor={data ? "confirmada" : undefined}
       to={to}
     />
   );
@@ -250,7 +251,7 @@ export function AjustarNoCenario({
   const ehReserva = !("direction" in alvo);
   const chave = ehReserva && alvo.provision_id != null ? `reserva:${alvo.provision_id}` : alvo.key;
   const atual = ehReserva ? alvo.amount : (alvo as PlanoItem).remaining;
-  const [valor, setValor] = useState(String(atual).replace(".", ","));
+  const [valor, setValor] = useState(valorParaCampo(atual));
   const adicionar = useAddScenarioItem();
   const kind: ScenarioItemKind = ehReserva ? "reserva" : (alvo as PlanoItem).direction === "entrada" ? "entrada" : "saida";
   const data = ehReserva ? `${alvo.since[0]}-${String(alvo.since[1]).padStart(2, "0")}-01` : (alvo as PlanoItem).date;

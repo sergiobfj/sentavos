@@ -54,7 +54,7 @@ export default function BillActions({ due, review, onClose }: { due?: PlanoItem;
     <p className="e-bill-sheet-total tnum">{review?.amount == null && !due ? "Valor a confirmar" : formatMoney(value)}</p>
     <p className="hint">{due ? `Vence ${formatDiaMes(due.date)}${due.label ? ` · ${due.label}` : ""}` : installments > 1 ? `${installments} parcelas de ${formatMoney(installmentValue)} · datas a confirmar` : review?.date ? `Referência ${formatDiaMes(review.date)}` : "Vencimento não informado"}</p>
     {review?.question && <p className="e-note">{review.question}</p>}
-    {isCard ? <Link to="/faturas">Ver fatura e registrar pagamento ›</Link> : <>
+    {isCard ? <Link to="/carteira/cartoes">Ver fatura e registrar pagamento ›</Link> : <>
       {needsReopen && <p className="e-note">O vínculo anterior foi apagado. Reabra o item em Conferir mês antes de criar outro registro.</p>}
       {writable && !needsReopen && <div className="e-filter" role="group" aria-label="Situação da conta">{!needsInstallmentDetails && <button className={action === "paid" ? "on" : ""} onClick={()=>chooseAction("paid")}>Já paguei</button>}{review && <><button className={action === "due" ? "on" : ""} onClick={()=>chooseAction("due")}>Ainda vou pagar</button><button className={action === "skip" ? "on" : ""} onClick={()=>chooseAction("skip")}>Não se aplica</button></>}</div>}
       {needsInstallmentDetails && <p className="e-note">Parcelamento sem lançamentos individuais conferidos. Informe a forma de pagamento e as datas em Lançamentos; depois vincule a compra em Conferir mês. Nenhum pagamento será criado aqui.</p>}

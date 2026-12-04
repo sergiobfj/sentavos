@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Cabecalho, nomeDoMes, sinal } from "../components/planejamento/comum";
 import { CalculoSheet } from "../components/planejamento/Folhas";
+import { resumoAConferir } from "../components/planejamento/SobraCalculo";
 import {
   AjustarNoCenario,
   EditarCenario,
@@ -43,7 +44,7 @@ export default function PlanejamentoSimulacoes() {
     <>
       <Cabecalho titulo="Simulações" voltar="Planejamento" voltarPara="/planejamento" />
       <p className="nota" style={{ marginTop: 0 }}>
-        Cada uma mostra o disponível de {nomeDoMes(mes.year, mes.month)} se a hipótese acontecer. Nada aqui é lançado.
+        Cada uma mostra a sobra confirmada de {nomeDoMes(mes.year, mes.month)} se a hipótese acontecer. Nada aqui é lançado.
       </p>
       {isLoading && <div className="skel" style={{ height: 160 }} />}
       {cenarios && cenarios.length === 0 && <p className="hint">Nenhuma simulação salva.</p>}
@@ -88,6 +89,12 @@ function Simulacao({
   if (error) return <div className="error-box">{(error as ApiError).message}</div>;
   const mes = data?.months[0];
   if (!mes) return null;
+  // Mesma sobra do herói do Planejamento, calculada no backend com as hipóteses
+  // desta simulação; o estimado fica em "A conferir", como lá.
+  const sobra = data?.sobra;
+  const aConferir = sobra ? resumoAConferir(sobra) : null;
+  const diferenca = comparacao.data ? comparacao.data.diff.confirmed_available ?? comparacao.data.diff.available : null;
+  const base = comparacao.data ? comparacao.data.base.confirmed_available ?? comparacao.data.base.available : null;
 
   return (
     <>
@@ -97,13 +104,15 @@ function Simulacao({
       </div>
 
       <section className="hero plano-hero">
-        <div className="big tnum">{formatMoney(mes.available)}</div>
-        <div className="rot">Disponível em {nomeDoMes(mes.year, mes.month)} nesta simulação</div>
-        {comparacao.data && (
+        <div className="big tnum">{sobra?.confirmed == null ? "—" : formatMoney(sobra.confirmed)}</div>
+        <div className="rot">Sobra confirmada em {nomeDoMes(mes.year, mes.month)} nesta simulação</div>
+        {aConferir && <div className="nota">{aConferir}</div>}
+        {sobra?.confirmed == null && sobra?.reasons[0] && <div className="nota">{sobra.reasons[0]}</div>}
+        {diferenca != null && base != null && (
           <div className="hero-linhas">
             <span style={{ display: "inline" }}>
-              <b className="tnum">{sinal(comparacao.data.diff.available)}</b> em relação ao planejado (
-              {formatMoney(comparacao.data.base.available)})
+              <b className="tnum">{sinal(diferenca)}</b> em relação ao planejado (
+              {formatMoney(base)})
             </span>
           </div>
         )}
@@ -149,7 +158,7 @@ function Simulacao({
         </div>
       )}
 
-      {folha === "calculo" && <CalculoSheet mes={mes} contas={data!.accounts} onClose={() => setFolha(null)} />}
+      {folha === "calculo" && <CalculoSheet mes={mes} sobra={data!.sobra} onClose={() => setFolha(null)} />}
       {folha === "editar" && (
         <EditarCenario cenario={cenario} onDuplicado={onAbrir} onExcluido={() => navigate("/planejamento/simulacoes")}
           onClose={() => setFolha(null)} />

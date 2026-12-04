@@ -259,7 +259,9 @@ export interface MonthSummary {
   contributed: number;
   redeemed: number;
   to_invest: number;
+  /** Sobra confirmada (compatibilidade); use `sobra`. */
   projected: number | null;
+  sobra: import("./tiposPlanejamento").SobraDoMes;
   partial: boolean;
   reasons: string[];
   due: import("./tiposPlanejamento").PlanoItem[];

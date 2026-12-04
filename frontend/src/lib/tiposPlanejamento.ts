@@ -78,6 +78,8 @@ export interface PlanoMes {
   expense: number;
   projected: number;
   reserved: number;
+  // Parte de `reserved`: os aportes previstos do mês, somados no backend.
+  invest?: number;
   available: number;
   by_certainty: Record<Certeza, number>;
   by_source: Record<OrigemPlano, number>;
@@ -86,6 +88,12 @@ export interface PlanoMes {
   still_needed: number;
   items: PlanoItem[];
   reserves: PlanoReserva[];
+  /** Visão confirmada (sem os estimados), calculada no backend. A sobra exibida
+   *  vem de `PlanoResposta.sobra`; estes campos servem às linhas do herói. */
+  confirmed_income?: number;
+  confirmed_expense?: number;
+  /** Sobra confirmada do mês (hipótese de cenário entra, estimado não). */
+  confirmed_available?: number;
 }
 
 export interface ContaPlanejamento {
@@ -137,6 +145,44 @@ export interface PlanoResposta {
   accounts: ContaPlanejamento[];
   balance_warning: AvisoSaldo;
   months: PlanoMes[];
+  /** Só nas rotas do mês (planning/month, simulate): o mesmo objeto do Meu mês. */
+  sobra?: SobraDoMes | null;
+}
+
+/** Item estimado (compromisso não confirmado): `amount` já com sinal — entrada +, saída −. */
+export interface ItemAConferir {
+  key: string;
+  description: string;
+  date: string;
+  year: number;
+  month: number;
+  direction: "entrada" | "saida";
+  amount: number;
+  status: string;
+}
+
+export interface LinhaSobra {
+  key: "opening" | "income" | "redemptions" | "expense" | "invest" | "reserved";
+  label: string;
+  /** Com sinal: soma positivo, desconta negativo. Nulo = desconhecido. */
+  amount: number | null;
+}
+
+/** Sobra do mês calculada no backend (app/dominio/sobra.py). A tela só formata:
+ *  `lines` somam `confirmed`; itens + `pending_reserved` somam `pending_impact`;
+ *  `estimated` = `confirmed` + `pending_impact`. */
+export interface SobraDoMes {
+  year: number;
+  month: number;
+  confirmed: number | null;
+  pending_impact: number;
+  estimated: number | null;
+  lines: LinhaSobra[];
+  pending_items: ItemAConferir[];
+  pending_reserved: number;
+  review_outside: { count: number; amount: number };
+  partial: boolean;
+  reasons: string[];
 }
 
 export interface Comparacao {
@@ -144,7 +190,7 @@ export interface Comparacao {
   scenario_name: string;
   base: PlanoMes;
   scenario: PlanoMes;
-  diff: { projected: number; expense: number; income: number; reserved: number; available: number };
+  diff: { projected: number; expense: number; income: number; reserved: number; available: number; confirmed_available?: number };
 }
 
 export type OccurrenceStatus = "pendente" | "vencida" | "paga" | "abatida" | "dispensada" | "cancelada" | "prevista";

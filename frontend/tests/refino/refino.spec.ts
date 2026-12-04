@@ -74,12 +74,13 @@ test.describe.serial("Refino com API e PostgreSQL reais, dados sintéticos",()=>
       await page.getByText("Mais detalhes",{exact:true}).click();
       await page.screenshot({path:path.join(shots,`formulario-detalhes-${width}.png`),animations:"disabled"});
       await page.getByRole("button",{name:"Fechar",exact:true}).click();
-      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Contas",exact:true}).click();
+      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"A pagar",exact:true}).click();
       await expect(page.locator(".e-list").first()).toContainText("Internet");
       await expect(page.locator(".e-list").first()).toContainText("Academia");
       await expect(page.locator(".e-list").first()).toContainText("Compra Pix");
       await page.screenshot({path:path.join(shots,`contas-${width}.png`),fullPage:true,animations:"disabled"});
-      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Investir",exact:true}).click();
+      await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Carteira",exact:true}).click();
+      await page.getByRole("navigation",{name:"Seções da carteira"}).getByRole("link",{name:"Investimentos",exact:true}).click();
       await expect(page.locator(".e-row").filter({hasText:"Previsto"})).toContainText("400,00");
       await page.screenshot({path:path.join(shots,`investir-${width}.png`),fullPage:true,animations:"disabled"});
     }

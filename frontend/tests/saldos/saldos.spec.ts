@@ -58,7 +58,8 @@ test.describe.serial("Saldos, investimento, Família e ícones — PostgreSQL si
   });
 
   test("confirmar aporte uma vez; fluxo 1350 e posição sem observação explicitada",async({page,request})=>{
-    await login(page);await page.getByRole("navigation").getByRole("link",{name:"Investir",exact:true}).click();
+    await login(page);await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Carteira",exact:true}).click();
+    await page.getByRole("navigation",{name:"Seções da carteira"}).getByRole("link",{name:"Investimentos",exact:true}).click();
     await expect(page.locator(".e-investment-flow")).toContainText("800,00");
     await post(request,`/investments/plans/${plan}/confirm`,{date:today});
     await post(request,`/investments/plans/${plan}/confirm`,{date:today});
@@ -87,13 +88,14 @@ test.describe.serial("Saldos, investimento, Família e ícones — PostgreSQL si
     expect((await get(request,"/months/summary"+ym)).money_now).toBe(552.51);
   });
 
-  test("informar posição observada atualiza Investir e preserva o aporte único",async({page,request})=>{
+  test("informar posição observada atualiza Investimentos e preserva o aporte único",async({page,request})=>{
     await login(page);await page.goto("/patrimonio");
     await expect(page.locator(".hero")).toContainText("Patrimônio observado · parcial");
     const field=page.getByRole("textbox",{name:"Saldo de Caixinha Nubank",exact:true});
     await field.fill("550,00");await field.press("Enter");
     await expect(field).toHaveValue("550");
-    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Investir",exact:true}).click();
+    await page.getByRole("navigation",{name:"Navegação principal"}).getByRole("link",{name:"Carteira",exact:true}).click();
+    await page.getByRole("navigation",{name:"Seções da carteira"}).getByRole("link",{name:"Investimentos",exact:true}).click();
     await expect(page.locator(".hero .big")).toContainText("550,00");
     await expect(page.locator(".e-investment-flow")).toContainText("1.350,00");
     const r=await get(request,"/investments/summary"+ym);

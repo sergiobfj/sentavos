@@ -19,6 +19,7 @@ import { currentPeriod, usePeriod, type Period } from "../lib/period";
 import { useAuth } from "../lib/auth";
 import { ApiError } from "../lib/api";
 import { formatMoney } from "../lib/format";
+import { resumoAConferir } from "../components/planejamento/SobraCalculo";
 import type { PlanoMes, PlanoResposta, Scenario } from "../lib/tiposPlanejamento";
 
 /* Planejamento — a tela responde, primeiro, "quanto eu posso usar?".
@@ -76,6 +77,14 @@ function Inicio({ period }: { period: Period }) {
 
   const mes = data.months[0];
   const nome = nomeDoMes(mes.year, mes.month);
+  // Sem conta com saldo, o disponível não tem base: mostrar R$ 0,00 afirmaria um saldo.
+  const semBase = data.balance_warning.sem_contas;
+  // A sobra vem pronta do backend, a mesma do Meu mês (app/dominio/sobra.py).
+  const sobra = data.sobra;
+  const aConferir = sobra ? resumoAConferir(sobra) : null;
+  // Debaixo da sobra confirmada, só o confirmado; o estimado está em "A conferir".
+  const aReceber = mes.confirmed_income ?? mes.income;
+  const comprometido = mes.confirmed_expense ?? mes.expense;
 
   return (
     <div className="plano-home">
@@ -84,12 +93,21 @@ function Inicio({ period }: { period: Period }) {
 
         {/* ---------- Herói: só o que responde "quanto posso usar?" ---------- */}
         <section className="hero plano-hero" aria-labelledby="disp-rotulo">
-          <div className="big tnum">{formatMoney(mes.available)}</div>
-          <div className="rot" id="disp-rotulo">Disponível até o fim de {nome}</div>
+          <div className="big tnum">{sobra?.confirmed == null ? "—" : formatMoney(sobra.confirmed)}</div>
+          <div className="rot" id="disp-rotulo">Sobra confirmada até o fim de {nome}</div>
+          {aConferir && <div className="nota">{aConferir}</div>}
+          {!semBase && sobra?.confirmed == null && sobra?.reasons[0] && <div className="nota">{sobra.reasons[0]}</div>}
+          {semBase && (
+            <div className="nota">
+              Aguardando informações. <Link to="/carteira/contas">
+                {data.accounts.length === 0 ? "Cadastre sua primeira conta" : "Escolha as contas e informe o saldo"}
+              </Link> para calcular.
+            </div>
+          )}
           <button type="button" className="hero-linhas" onClick={() => setFolha("movimento")}
-            aria-label={`${formatMoney(mes.income)} a receber e ${formatMoney(mes.expense)} comprometidos. Ver a lista.`}>
-            <span><b className="tnum">+ {formatMoney(mes.income)}</b> a receber</span>
-            <span><b className="tnum">− {formatMoney(mes.expense)}</b> comprometidos</span>
+            aria-label={`${formatMoney(aReceber)} a receber e ${formatMoney(comprometido)} comprometidos. Ver a lista.`}>
+            <span><b className="tnum">+ {formatMoney(aReceber)}</b> a receber</span>
+            <span><b className="tnum">− {formatMoney(comprometido)}</b> comprometidos</span>
           </button>
           <button type="button" className="link-seta" onClick={() => setFolha("calculo")}>Ver cálculo</button>
         </section>
@@ -108,7 +126,7 @@ function Inicio({ period }: { period: Period }) {
       </div>
 
       {folha === "calculo" && (
-        <CalculoSheet mes={mes} contas={data.accounts} onContas={() => setFolha("contas")} onClose={() => setFolha(null)} />
+        <CalculoSheet mes={mes} sobra={data.sobra} onContas={() => setFolha("contas")} onClose={() => setFolha(null)} />
       )}
       {(folha === "movimento" || folha === "saidas") && (
         <ItensSheet mes={mes} direcao={folha === "saidas" ? "saida" : undefined} onClose={() => setFolha(null)} />
@@ -119,7 +137,7 @@ function Inicio({ period }: { period: Period }) {
           podeEscrever={podeEscrever} onClose={() => setFolha(null)} />
       )}
       {folha === "simular" && (
-        <SimularGastoSheet mes={mes} podeEscrever={podeEscrever}
+        <SimularGastoSheet mes={mes} sobra={data.sobra} podeEscrever={podeEscrever}
           onSalvo={(id) => navigate(`/planejamento/simulacoes?id=${id}`)} onClose={() => setFolha(null)} />
       )}
     </div>
@@ -140,7 +158,7 @@ function EsteMes({ resposta, mes, onFolha }: { resposta: PlanoResposta; mes: Pla
   const desatualizado =
     mes.is_current && (desatualizadas.length > 0 || aviso.sem_contas || semSaldo.length > 0);
   const legendaSaldo = aviso.sem_contas
-    ? "nenhuma conta escolhida"
+    ? resposta.accounts.length === 0 ? "cadastre sua primeira conta" : "nenhuma conta escolhida"
     : [
         contas.length ? `${contas.length} ${contas.length === 1 ? "conta" : "contas"}` : "sem saldo deste mês",
         comContas
@@ -160,7 +178,7 @@ function EsteMes({ resposta, mes, onFolha }: { resposta: PlanoResposta; mes: Pla
             rotulo="Saldo considerado"
             legenda={legendaSaldo}
             tom={desatualizado ? "neg" : undefined}
-            valor={formatMoney(mes.opening)}
+            valor={aviso.sem_contas ? "—" : formatMoney(mes.opening)}
             onClick={() => onFolha("contas")}
           />
         )}
@@ -183,7 +201,7 @@ function EsteMes({ resposta, mes, onFolha }: { resposta: PlanoResposta; mes: Pla
   );
 }
 
-/** As simulações salvas, no máximo três, cada uma com o disponível dela. */
+/** As simulações salvas, no máximo três, cada uma com a sobra confirmada dela. */
 function Simulacoes({ period, mes }: { period: Period; mes: PlanoMes }) {
   const { data: cenarios } = useScenarios();
   const lista = cenarios ?? [];
@@ -206,14 +224,15 @@ function Simulacoes({ period, mes }: { period: Period; mes: PlanoMes }) {
 
 function LinhaSimulacao({ cenario, period, base }: { cenario: Scenario; period: Period; base: PlanoMes }) {
   const { data } = useComparacao(period, cenario.id);
-  const disponivel = data?.scenario.available;
-  const diferenca = data ? data.diff.available : null;
+  // Mesma base do herói: sobra confirmada. A diferença vem pronta do backend.
+  const confirmada = data ? data.scenario.confirmed_available ?? data.scenario.available : undefined;
+  const diferenca = data ? data.diff.confirmed_available ?? data.diff.available : null;
   return (
     <Linha
       rotulo={cenario.name}
-      legenda={diferenca == null ? "…" : Math.abs(diferenca) < 0.005 ? "nada muda neste mês" : `${sinal(diferenca)} no disponível`}
-      valor={disponivel != null ? formatMoney(disponivel) : formatMoney(base.available)}
-      legendaValor="disponível"
+      legenda={diferenca == null ? "…" : Math.abs(diferenca) < 0.005 ? "nada muda neste mês" : `${sinal(diferenca)} na sobra confirmada`}
+      valor={formatMoney(confirmada ?? base.confirmed_available ?? base.available)}
+      legendaValor="confirmada"
       to={`/planejamento/simulacoes?id=${cenario.id}`}
     />
   );
@@ -227,7 +246,7 @@ function ProximosMeses() {
     <>
       <div className="sec-title">
         <h2>Próximos meses</h2>
-        <Link to="/planejamento/proximos">Ver 6 meses</Link>
+        <Link to="/planejamento/proximos?meses=6">Ver 6 meses</Link>
       </div>
       {meses.length === 0 ? (
         <div className="skel" style={{ height: 132 }} />
@@ -244,7 +263,7 @@ function ProximosMeses() {
               }
               valor={formatMoney(m.expense)}
               legendaValor="comprometido"
-              to="/planejamento/proximos"
+              to="/planejamento/proximos?meses=6"
             />
           ))}
         </ul>

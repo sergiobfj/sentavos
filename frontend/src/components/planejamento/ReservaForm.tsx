@@ -10,7 +10,7 @@ import {
   useUpdateProvision,
 } from "../../lib/queries";
 import { ApiError } from "../../lib/api";
-import { formatDate, formatMoney, parseMoney, todayIso } from "../../lib/format";
+import { formatDate, formatMoney, parseMoney, todayIso, valorParaCampo } from "../../lib/format";
 import type { Provision, ProvisionCreate } from "../../lib/tiposPlanejamento";
 
 type Destino = "compromisso" | "objetivo";
@@ -38,7 +38,7 @@ export default function ReservaForm({
   const editando = !!reserva;
   const base = reserva ?? inicial ?? {};
   const [destino, setDestino] = useState<Destino>(base.commitment_id != null ? "compromisso" : "objetivo");
-  const [valor, setValor] = useState(base.amount != null ? String(base.amount).replace(".", ",") : "");
+  const [valor, setValor] = useState(valorParaCampo(base.amount));
   const [descricao, setDescricao] = useState(base.description ?? "");
   const [desde, setDesde] = useState(base.created_on ?? todayIso());
   const [alvo, setAlvo] = useState(base.target_date ?? "");
@@ -145,7 +145,7 @@ export default function ReservaForm({
                   const n = e.target.value ? Number(e.target.value) : null;
                   setNumero(n);
                   const oc = abertas.find((o) => o.number === n);
-                  if (oc && !valor) setValor(String(Math.max(oc.amount - oc.provisioned, 0)).replace(".", ","));
+                  if (oc && !valor) setValor(valorParaCampo(Math.max(oc.amount - oc.provisioned, 0)));
                 }}>
                   <option value="">Escolher…</option>
                   {abertas.map((o) => (

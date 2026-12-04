@@ -20,14 +20,7 @@ import {
 } from "../lib/queries";
 import { usePeriod } from "../lib/period";
 import { ApiError } from "../lib/api";
-import {
-  dividirEmParcelas,
-  formatDiaMes,
-  formatMesPorExtenso,
-  formatMoney,
-  parseMoney,
-  todayIso,
-} from "../lib/format";
+import { dividirEmParcelas, formatDiaMes, formatMesPorExtenso, formatMoney, parseMoney, todayIso, valorParaCampo } from "../lib/format";
 import {
   ehParcela,
   type Category,
@@ -132,8 +125,8 @@ function Lancamento({
     date: transaction?.date ?? todayIso(),
     description: transaction?.description ?? "",
     category_id: (transaction?.category_id ?? null) as number | null,
-    amount_planned: transaction?.amount_planned?.toString() ?? "",
-    amount_paid: transaction?.amount_paid?.toString() ?? "",
+    amount_planned: valorParaCampo(transaction?.amount_planned),
+    amount_paid: valorParaCampo(transaction?.amount_paid),
     note: transaction?.note ?? "",
   });
 

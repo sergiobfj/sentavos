@@ -10,11 +10,13 @@ import Assets from "./pages/Assets";
 import Settings from "./pages/Settings";
 import Revisao from "./pages/Revisao";
 import Planejamento from "./pages/Planejamento";
+import PlanejamentoProximos from "./pages/PlanejamentoProximos";
 import PlanejamentoSimulacoes from "./pages/PlanejamentoSimulacoes";
 import Compromissos from "./components/planejamento/Compromissos";
 import Contas from "./pages/Contas";
 import Organizar from "./pages/Organizar";
 import Login from "./pages/Login";
+import Carteira, { Redirecionar } from "./components/Carteira";
 import { useAuth } from "./lib/auth";
 
 export default function App() {
@@ -57,10 +59,17 @@ export default function App() {
         <Route path="/lancamentos" element={<Lancamentos />} />
         <Route path="/contas-a-pagar" element={<ContasAPagar />} />
         <Route path="/relatorios" element={<Relatorios />} />
-        <Route path="/orcamento" element={<Navigate to="/faturas" replace />} />
-        <Route path="/faturas" element={<Invoices />} />
-        <Route path="/investimentos" element={<Investments />} />
-        <Route path="/patrimonio" element={<Assets />} />
+        {/* Carteira: contas, cartões e faturas, investimentos e patrimônio
+            (docs/proposta-navegacao-carteira.md). Cada sub-aba é a página que
+            já existia. */}
+        <Route path="/carteira" element={<Carteira />}>
+          <Route index element={<Redirecionar para="/carteira/contas" />} />
+          <Route path="contas" element={<Contas />} />
+          <Route path="cartoes" element={<Invoices />} />
+          <Route path="investimentos" element={<Investments />} />
+          <Route path="patrimonio" element={<Assets />} />
+        </Route>
+        <Route path="/orcamento" element={<Navigate to="/carteira/cartoes" replace />} />
         <Route path="/configuracoes" element={<Settings />} />
         {/* Fora da barra de abas: é uma tarefa de mutirão, feita uma vez
             enquanto o histórico é organizado, não uma seção do app. */}
@@ -68,15 +77,20 @@ export default function App() {
         {/* Também fora da barra: planejar é semanal, não diário. A porta é a
             linha "Disponível" do Início e a lateral do desktop. */}
         <Route path="/planejamento" element={<Planejamento />} />
-        <Route path="/planejamento/proximos" element={<Navigate to="/" replace />} />
+        <Route path="/planejamento/proximos" element={<PlanejamentoProximos />} />
         <Route path="/planejamento/simulacoes" element={<PlanejamentoSimulacoes />} />
         <Route path="/planejamento/compromissos" element={<Compromissos />} />
         <Route path="/organizar" element={<Organizar />} />
-        <Route path="/contas" element={<Contas />} />
         {/* Rotas antigas: Transações virou sub-aba de Orçamento e Categorias
             entrou em Configurações. Redirecionar evita quebrar link salvo. */}
         <Route path="/transacoes" element={<Navigate to="/lancamentos" replace />} />
-        <Route path="/investir" element={<Navigate to="/investimentos" replace />} />
+        {/* Endereços de antes da Carteira: redirecionam mantendo a query
+            (?transferir=1 e afins). */}
+        <Route path="/contas" element={<Redirecionar para="/carteira/contas" />} />
+        <Route path="/faturas" element={<Redirecionar para="/carteira/cartoes" />} />
+        <Route path="/investimentos" element={<Redirecionar para="/carteira/investimentos" />} />
+        <Route path="/investir" element={<Redirecionar para="/carteira/investimentos" />} />
+        <Route path="/patrimonio" element={<Redirecionar para="/carteira/patrimonio" />} />
         <Route path="/categorias" element={<Navigate to="/configuracoes?secao=categorias" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

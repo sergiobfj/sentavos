@@ -130,11 +130,11 @@ export default function Assets() {
         <>
           <div className="sec-title">
             <h2>Contas</h2>
-            <Link to="/contas">Gerenciar</Link>
+            <Link to="/carteira/contas">Gerenciar</Link>
           </div>
           <ul className="lista-compacta">
             {(data.accounts ?? []).map((c) => (
-              <Linha key={c.account_id} rotulo={c.name} to="/contas"
+              <Linha key={c.account_id} rotulo={c.name} to="/carteira/contas"
                 legenda={`${estadoDaConta(c)}${c.restricted ? " · restrita" : ""}`}
                 tom={c.quality === "desatualizado" || c.quality === "sem_saldo" ? "neg" : undefined}
                 valor={c.balance == null ? "—" : formatMoney(c.balance)} />

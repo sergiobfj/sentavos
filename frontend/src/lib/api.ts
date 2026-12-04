@@ -250,7 +250,7 @@ export const invoicesApi = {
   list: (cardId?: number) =>
     request<Invoice[]>(`/invoices${cardId != null ? `?card_id=${cardId}` : ""}`),
   get: (id: number) => request<InvoiceDetail>(`/invoices/${id}`),
-  pay: (id: number, data: { amount: number; date: string; account_id?: number | null; occurred_at?: string | null }) =>
+  pay: (id: number, data: { amount: number; date: string; account_id?: number | null; occurred_at?: string | null; pedido?: string }) =>
     request<Invoice>(`/invoices/${id}/payments`, {
       method: "POST",
       body: JSON.stringify(data),

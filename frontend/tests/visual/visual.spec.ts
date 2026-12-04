@@ -86,7 +86,7 @@ for (const width of [320, 360, 400, 768, 1440]) {
 test("navegação entre abas e seletor de mês preservam contexto", async ({ page }) => {
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "Navegação principal" });
-  for (const [label, route] of [["Lançamentos", "/lancamentos"], ["Contas", "/contas-a-pagar"], ["Relatórios", "/relatorios"], ["Investir", "/investimentos"], ["Meu mês", "/"]]) {
+  for (const [label, route] of [["Lançamentos", "/lancamentos"], ["A pagar", "/contas-a-pagar"], ["Relatórios", "/relatorios"], ["Carteira", "/carteira/contas"], ["Meu mês", "/"]]) {
     await nav.getByRole("link", { name: label, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`${route}$`));
     await expect(nav.getByRole("link", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
@@ -100,6 +100,55 @@ test("navegação entre abas e seletor de mês preservam contexto", async ({ pag
   await expect(page.getByRole("button", { name: /Mês: janeiro/ })).toBeVisible();
   await expect(page.locator(".e-journal > .e-section-title h2")).toHaveText("Lançamentos");
   await expect(page.getByText("Nenhum lançamento neste mês.", { exact: true })).toBeVisible();
+});
+
+test("Carteira: sub-abas, endereços antigos com query, gestão de cartões e Ver 6 meses", async ({ page }) => {
+  await page.goto("/carteira");
+  await expect(page).toHaveURL(/\/carteira\/contas$/);
+  const secoes = page.getByRole("navigation", { name: "Seções da carteira" });
+  for (const [rotulo, rota] of [["Cartões", "/carteira/cartoes"], ["Investimentos", "/carteira/investimentos"], ["Patrimônio", "/carteira/patrimonio"], ["Contas", "/carteira/contas"]]) {
+    await secoes.getByRole("link", { name: rotulo, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`${rota}$`));
+    await expect(secoes.getByRole("link", { name: rotulo, exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("navigation", { name: "Navegação principal" }).getByRole("link", { name: "Carteira", exact: true })).toHaveAttribute("aria-current", "page");
+    await fits(page);
+  }
+  // Endereços de antes da Carteira chegam na seção certa e mantêm a query.
+  await page.goto("/contas?transferir=1");
+  await expect(page).toHaveURL(/\/carteira\/contas\?transferir=1$/);
+  await expect(page.getByRole("dialog", { name: "Transferir" })).toBeVisible();
+  for (const [antigo, novo] of [["/faturas", "/carteira/cartoes"], ["/investimentos", "/carteira/investimentos"], ["/investir", "/carteira/investimentos"], ["/patrimonio", "/carteira/patrimonio"]]) {
+    await page.goto(antigo);
+    await expect(page).toHaveURL(new RegExp(`${novo}$`));
+  }
+  // Gestão de cartões saiu de Configurações; o atalho antigo abre a seção na Carteira.
+  await page.goto("/configuracoes?secao=cartoes");
+  await expect(page).toHaveURL(/\/carteira\/cartoes\?gerenciar=1$/);
+  await expect(page.locator("details", { hasText: "Gerenciar cartões" })).toHaveAttribute("open", "");
+  await page.goto("/configuracoes");
+  for (const saiu of ["Contas e saldos", "Patrimônio completo", "Cartões"]) await expect(page.getByRole("main").getByText(saiu, { exact: true })).toHaveCount(0);
+  // A pagar continua com o acesso às faturas.
+  await page.goto("/contas-a-pagar");
+  await page.getByRole("link", { name: "Faturas ›", exact: true }).click();
+  await expect(page).toHaveURL(/\/carteira\/cartoes$/);
+  // "Ver 6 meses" abre a comparação já com 6 meses, e o endereço guarda a escolha.
+  await page.goto("/planejamento");
+  const irParaHoje = page.getByRole("button", { name: /^Ir para / });
+  if (await irParaHoje.count()) await irParaHoje.click();
+  await page.getByRole("link", { name: "Ver 6 meses →", exact: true }).click();
+  await expect(page).toHaveURL(/\/planejamento\/proximos\?meses=6$/);
+  await expect(page.getByRole("button", { name: "6 meses", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "12 meses", exact: true }).click();
+  await expect(page).toHaveURL(/\/planejamento\/proximos\?meses=12$/);
+});
+
+test("lateral do desktop: só Carteira, sem atalhos duplicados para as seções", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  const lateral = page.locator("aside.sidebar nav");
+  for (const ausente of ["Cartões e faturas", "Contas e saldos", "Patrimônio", "Investir"]) await expect(lateral.getByRole("link", { name: ausente, exact: true })).toHaveCount(0);
+  await lateral.getByRole("link", { name: "Carteira", exact: true }).click();
+  await expect(page).toHaveURL(/\/carteira\/contas$/);
 });
 
 test("filtros, datas, estados e ações secundárias do extrato", async ({ page, request }) => {
@@ -117,14 +166,16 @@ test("filtros, datas, estados e ações secundárias do extrato", async ({ page,
   await expect(card).toContainText("No cartão");
   await expect(card).not.toContainText("Pago");
   await card.click();
-  await expect(page.getByRole("dialog")).toBeVisible();
+  // Desde 0e16503 a parcela abre primeiro "Parcela no cartão"; editar a compra é o passo seguinte.
+  await expect(page.getByRole("dialog", { name: "Parcela no cartão" })).toBeVisible();
+  await page.getByRole("button", { name: "Editar compra e todas as parcelas", exact: true }).click();
   await expect(page.locator("#c-desc")).toHaveValue("Fone de ouvido");
   await page.getByRole("button", { name: "Fechar", exact: true }).click();
   await filter.getByRole("button", { name: "Investimentos", exact: true }).click();
   await expect(page.locator(".e-row")).toHaveCount(1);
   await expect(page.locator(".e-row")).toContainText("Aporte");
   await page.getByText("Mais opções", { exact: true }).click();
-  for (const name of ["Orçamento e metas", "Compromissos", "Conferir mês"]) await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+  for (const name of ["Planejamento", "Compromissos", "Conferir mês"]) await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
   expect(await summary(request)).toEqual(before);
 });
 
@@ -303,7 +354,8 @@ test("criar, editar e excluir previsão conserva o caixa e a estrutura de Meu m�
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(await summary(request)).toEqual(before);
   await page.goto("/");
-  for (const label of ["Tenho agora", "A receber", "A pagar", "Investido no mês", "A investir", "Vai sobrar", "Resumo do mês"]) await expect(page.getByText(label, { exact: true })).toBeVisible();
+  // Dentro de main: "A pagar" também é o nome da aba na navegação.
+  for (const label of ["Tenho agora", "A receber", "A pagar", "Investido no mês", "A investir", "Sobra confirmada", "Resumo do mês"]) await expect(page.getByRole("main").getByText(label, { exact: true })).toBeVisible();
 });
 
 test("tokens de texto e estados mantêm contraste AA nas superfícies", async ({ page }) => {

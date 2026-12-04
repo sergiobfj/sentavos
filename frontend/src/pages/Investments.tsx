@@ -74,7 +74,7 @@ export default function Investments() {
           )}
         </div>
         <div style={{ marginTop: "var(--s4)" }}>
-          <Link className="btn btn-primary" to="/patrimonio">Ir para patrimônio</Link>
+          <Link className="btn btn-primary" to="/carteira/patrimonio">Ir para patrimônio</Link>
         </div>
       </div></>
     );
@@ -85,7 +85,7 @@ export default function Investments() {
       <section className="hero">
         <div className="rot">{r.total===0&&r.stale_names.length ? "Últimas posições observadas · atualização pendente" : "Saldo observado em investimentos"}</div>
         <div className="big tnum">{r.total===0 && r.stale_names.length ? formatMoney(r.stale_total) : itens.every(i=>i.has_observation===false) ? "—" : formatMoney(r.total)}</div>
-        {r.position_pending && <div className="nota">Posição a atualizar após os movimentos realizados. Aportes não são saldo observado. <Link to="/patrimonio">Informar posição no banco</Link></div>}
+        {r.position_pending && <div className="nota">Posição a atualizar após os movimentos realizados. Aportes não são saldo observado. <Link to="/carteira/patrimonio">Informar posição no banco</Link></div>}
         {r.stale_names.length > 0 && (
           <div className="nota">
             Não entra no total: {r.stale_names.join(", ")} ({formatMoney(r.stale_total)} no último saldo) — sem saldo de {formatPeriod(currentPeriod())}.
@@ -95,12 +95,12 @@ export default function Investments() {
 
       <div className="sec-title">
         <h2>Onde está</h2>
-        <Link to="/patrimonio">Editar</Link>
+        <Link to="/carteira/patrimonio">Editar</Link>
       </div>
 
       <div className="list">
         {itens.map((item) => (
-          <Link className={`row${item.stale ? " desatualizado" : ""}`} key={item.asset_id} to="/patrimonio">
+          <Link className={`row${item.stale ? " desatualizado" : ""}`} key={item.asset_id} to="/carteira/patrimonio">
             <div className="mid">
               <div className="t">{item.purpose==="emergency_reserve"?`Reserva de emergência · ${item.name}`:item.name}</div>
               <div className="s">

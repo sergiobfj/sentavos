@@ -74,6 +74,7 @@ export default function QuickTransaction({ categories, onClose, initialKind = "e
     <form id="quick-transaction" className="m-body e-quick" onSubmit={submit}>
       <label htmlFor="quick-value">Valor</label><div className="e-money-input"><span>R$</span><input ref={inputRef} id="quick-value" inputMode="decimal" autoComplete="off" placeholder="0,00" value={value} onChange={e=>{const raw=e.target.value.replace(/[^\d]/g,"");setValue(raw ? (Number(raw)/100).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2}) : "");}} required/></div>
       <div className="e-kind" role="group" aria-label="Tipo do lançamento">{([{value:"expense",label:"Despesa"},{value:"income",label:"Entrada"},{value:"contribution",label:"Aporte"},{value:"redemption",label:"Resgate"}] as const).map(k=><button key={k.value} type="button" disabled={!!plan && k.value!==kind} aria-pressed={kind===k.value} onClick={()=>{setKind(k.value);setCategory("");if(card)setOrigin("");}}>{k.label}</button>)}</div>
+      {!plan&&<Link className="e-subtle" to="/carteira/contas?transferir=1" onClick={onClose}>Transferir entre suas contas ›</Link>}
       <label className="e-planned-switch"><span>Ainda é previsto</span><input role="switch" type="checkbox" checked={planned} disabled={!!plan} onChange={e=>setPlanned(e.target.checked)}/></label>
       {planned&&<div className="field e-planned-date"><label htmlFor="quick-date">Data prevista</label><input id="quick-date" type="date" value={date} onChange={e=>setDate(e.target.value)} required/></div>}
       <div className="e-quick-fields">

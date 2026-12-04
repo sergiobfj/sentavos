@@ -295,7 +295,7 @@ export default function Dashboard() {
                 {cartoesSemFinalidade.length === 1 ? "ainda não tem" : "ainda não têm"} finalidade,
                 e as compras {cartoesSemFinalidade.length === 1 ? "dele" : "deles"} só aparecem em Todos.
               </div>
-              <Link className="link-seta" to="/configuracoes">Classificar cartões</Link>
+              <Link className="link-seta" to="/carteira/cartoes?gerenciar=1">Classificar cartões</Link>
             </>
           )}
 

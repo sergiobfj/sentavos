@@ -509,16 +509,19 @@ a.card { text-decoration: none; color: inherit; display: block; }
   border-radius: var(--r-pill);
   max-width: 100%;
 }
-.segmented button {
+.segmented button, .segmented a {
   min-height: 38px; padding: 0 var(--s3);
   border: 0; border-radius: var(--r-pill); background: none;
   font-size: var(--fs-small); font-weight: var(--w-medium); color: var(--text-dim);
   cursor: pointer; white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
 }
-.segmented button.on { background: var(--surface-3); color: var(--accent-hi); }
+/* Sub-abas que navegam (Carteira) são links com a mesma cara dos botões. */
+.segmented a { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.segmented button.on, .segmented a.on { background: var(--surface-3); color: var(--accent-hi); }
 .segmented.largo { display: flex; }
-.segmented.largo button { flex: 1; padding: 0 var(--s1); }
+.segmented.largo button, .segmented.largo a { flex: 1; padding: 0 var(--s1); }
+.carteira-secoes { margin: var(--s2) 0 var(--s4); }
 
 /* ------------------------------------------------------------ Formulário -- */
 

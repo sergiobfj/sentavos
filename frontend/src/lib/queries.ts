@@ -402,7 +402,7 @@ export function usePayInvoice() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, ...data }: {
-      id: number; amount: number; date: string; account_id?: number | null; occurred_at?: string | null;
+      id: number; amount: number; date: string; account_id?: number | null; occurred_at?: string | null; pedido?: string;
     }) => invoicesApi.pay(id, data),
     // Pagar fatura é saída de caixa: muda a Carteira, que vem do resumo de
     // orçamento. Por isso invalida tudo, não só a fatura.

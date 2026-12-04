@@ -23,7 +23,7 @@ export default function CardPicker({
     return (
       <div className="hint" style={{ display: "grid", gap: "var(--s3)" }}>
         <span>Nenhum cartão cadastrado ainda.</span>
-        <Link className="btn btn-sm" to="/configuracoes">
+        <Link className="btn btn-sm" to="/carteira/cartoes?gerenciar=1">
           Cadastrar cartão
         </Link>
       </div>
