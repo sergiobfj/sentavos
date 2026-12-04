@@ -14,10 +14,12 @@ interface FixaRasc { descricao: string; valor: string; dia: string; tipo: "pagar
 const BANCOS = ["Nubank", "Dinheiro vivo", "Itaú", "Bradesco", "Banco do Brasil", "Caixa", "Santander", "Inter", "Mercado Pago", "C6"];
 const FIXAS_PAGAR = ["Aluguel", "Condomínio", "Luz", "Água", "Internet", "Celular", "Academia", "Escola"];
 
-export function Comecar({ nome }: { nome: string }) {
+export function Comecar({ nome, existentes = [] }: { nome: string; existentes?: string[] }) {
   const qc = useQueryClient();
   const [passo, setPasso] = useState(0);
-  const [contas, setContas] = useState<ContaRasc[]>([{ nome: "", saldo: "" }]);
+  // Contas que já existem (sem saldo) vêm preenchidas: só falta dizer quanto tem.
+  const [contas, setContas] = useState<ContaRasc[]>(
+    existentes.length ? existentes.map((n) => ({ nome: n, saldo: "" })) : [{ nome: "", saldo: "" }]);
   const [cartoes, setCartoes] = useState<CartaoRasc[]>([]);
   const [fixas, setFixas] = useState<FixaRasc[]>([]);
   const [erro, setErro] = useState<string | null>(null);

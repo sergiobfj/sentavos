@@ -58,7 +58,7 @@ function Dentro({ nome, aoSair }: { nome: string; aoSair: () => void }) {
     );
   }
   const d = inicio.data;
-  if (d.precisa_comecar && !d.somente_leitura) return <Comecar nome={nome} />;
+  if (d.precisa_comecar && !d.somente_leitura) return <Comecar nome={nome} existentes={d.contas.map((c) => c.nome)} />;
   const hoje = { ano: d.ano, mes: d.mes };
 
   return (
