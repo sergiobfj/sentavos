@@ -23,6 +23,7 @@ from app.rotas_planejamento import router_planejamento
 from app.rotas_conferencia import router_conferencia
 from app.rotas_contas import router_contas
 from app.rotas_investimentos import router_investimentos
+from app.rotas_simples import router_simples
 from app.dominio import investimentos, tempo
 from app.dominio.contas import conta_valida
 from app.dominio import natureza, patrimonio, classificacao
@@ -1204,3 +1205,6 @@ app.include_router(router_contas)
 
 # Investimento: resumo do mês com o rendimento, e movimentos (app/rotas_investimentos.py).
 app.include_router(router_investimentos)
+
+# O app simples (app/rotas_simples.py): Início numa chamada e o começo em um passo.
+app.include_router(router_simples)
