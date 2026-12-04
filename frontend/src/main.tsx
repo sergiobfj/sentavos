@@ -1,29 +1,20 @@
-import React from "react";
-import ReactDOM from "react-dom/client";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter } from "react-router-dom";
-import App from "./App";
-import { AuthProvider } from "./lib/auth";
-import { PeriodProvider } from "./lib/period";
-import "./index.css";
-import "./essencial/product.css";
+import { App } from "./App";
+import "./estilo.css";
 
-const queryClient = new QueryClient({
+const cliente = new QueryClient({
   defaultOptions: {
-    queries: { retry: 1, refetchOnWindowFocus: false },
+    queries: { retry: 1, refetchOnWindowFocus: true, staleTime: 15_000 },
+    mutations: { retry: false },
   },
 });
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <AuthProvider>
-          <PeriodProvider>
-            <App />
-          </PeriodProvider>
-        </AuthProvider>
-      </BrowserRouter>
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <QueryClientProvider client={cliente}>
+      <App />
     </QueryClientProvider>
-  </React.StrictMode>
+  </StrictMode>,
 );

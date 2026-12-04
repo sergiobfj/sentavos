@@ -1,0 +1,172 @@
+/* Sentavos simples.
+ *
+ * Regras da tela (valem pra tudo que vier):
+ *  - uma pergunta por tela, respondida por um número grande;
+ *  - botão grande pra ação principal, texto claro, nada de termo técnico;
+ *  - o que é detalhe fica atrás de um toque;
+ *  - celular primeiro (400 px); no computador, coluna de leitura centralizada.
+ */
+
+:root {
+  --fundo: #f4f5f7;
+  --superficie: #ffffff;
+  --texto: #14171c;
+  --suave: #5c6470;
+  --linha: #e4e7eb;
+  --marca: #101319;
+  --verde: #12805c;
+  --verde-claro: #e3f4ec;
+  --vermelho: #c92a2a;
+  --vermelho-claro: #fdeaea;
+  --amarelo-claro: #fff4d6;
+  --raio: 16px;
+  --sombra: 0 1px 2px rgba(16, 19, 25, 0.06), 0 4px 16px rgba(16, 19, 25, 0.06);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: var(--texto);
+  background: var(--fundo);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body { font-size: 17px; line-height: 1.4; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+h1, h2, h3, p { margin: 0; }
+
+.app { max-width: 520px; margin: 0 auto; min-height: 100vh; padding: 0 16px 120px; }
+
+/* ---------- Topo ---------- */
+.topo { display: flex; align-items: center; justify-content: space-between; padding: 18px 2px 8px; }
+.topo h1 { font-size: 22px; font-weight: 700; }
+.topo .sub { color: var(--suave); font-size: 15px; }
+
+/* ---------- Número herói ---------- */
+.heroi { padding: 18px 2px 22px; }
+.heroi .rotulo { color: var(--suave); font-size: 16px; }
+.heroi .valor { font-size: 44px; font-weight: 750; letter-spacing: -1px; line-height: 1.1; margin-top: 2px; }
+.heroi .valor.negativo { color: var(--vermelho); }
+.heroi .detalhe { margin-top: 6px; color: var(--suave); font-size: 15px; }
+.link { background: none; border: 0; padding: 0; color: var(--verde); font-weight: 600; text-decoration: none; }
+
+/* ---------- Blocos ---------- */
+.bloco { background: var(--superficie); border-radius: var(--raio); box-shadow: var(--sombra); padding: 6px 16px; margin-bottom: 14px; }
+.bloco h2 { font-size: 15px; font-weight: 650; color: var(--suave); padding: 12px 0 4px; text-transform: none; }
+.linha { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--linha); min-height: 56px; }
+.bloco h2 + .linha, .bloco .linha:first-child { border-top: 0; }
+.linha .icone { width: 36px; height: 36px; border-radius: 10px; background: var(--fundo); display: grid; place-items: center; font-size: 19px; flex: none; }
+.linha .meio { flex: 1; min-width: 0; }
+.linha .titulo { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.linha .info { color: var(--suave); font-size: 14px; }
+.linha .info.atraso { color: var(--vermelho); font-weight: 600; }
+.linha .valor { font-weight: 650; white-space: nowrap; text-align: right; }
+.linha.clicavel { cursor: pointer; background: none; border-left: 0; border-right: 0; border-bottom: 0; width: 100%; text-align: left; }
+.entrada { color: var(--verde); }
+.saida { color: var(--texto); }
+
+.conta-mes .linha { min-height: 44px; padding: 8px 0; border-top: 0; }
+.conta-mes .linha .valor { font-weight: 600; }
+.conta-mes .total { border-top: 1px solid var(--linha); padding-top: 12px; margin-top: 4px; }
+.conta-mes .total .titulo, .conta-mes .total .valor { font-weight: 750; font-size: 19px; }
+
+.vazio { color: var(--suave); padding: 14px 0; font-size: 15px; }
+.aviso { background: var(--amarelo-claro); border-radius: 12px; padding: 12px 14px; font-size: 15px; margin-bottom: 14px; }
+.erro { background: var(--vermelho-claro); color: var(--vermelho); border-radius: 12px; padding: 12px 14px; font-size: 15px; margin: 10px 0; }
+.ok { background: var(--verde-claro); color: var(--verde); border-radius: 12px; padding: 12px 14px; font-size: 15px; margin: 10px 0; }
+
+/* ---------- Botões ---------- */
+.botao { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 52px; padding: 0 20px;
+  border-radius: 14px; border: 0; background: var(--marca); color: #fff; font-weight: 650; font-size: 17px; }
+.botao.cheio { width: 100%; }
+.botao.verde { background: var(--verde); }
+.botao.claro { background: #e6e9ee; color: var(--texto); }
+.botao.perigo { background: var(--vermelho-claro); color: var(--vermelho); }
+.botao:disabled { opacity: 0.5; cursor: default; }
+.mini { min-height: 38px; padding: 0 14px; border-radius: 10px; border: 0; background: var(--verde-claro); color: var(--verde); font-weight: 650; font-size: 15px; flex: none; }
+.mini.neutro { background: var(--fundo); color: var(--texto); }
+.mini.perigo { background: var(--vermelho-claro); color: var(--vermelho); }
+
+.anotar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 20;
+  min-height: 58px; padding: 0 28px; border-radius: 29px; border: 0; background: var(--verde); color: #fff; font-size: 18px; font-weight: 700;
+  box-shadow: 0 6px 20px rgba(18, 128, 92, 0.35); display: flex; align-items: center; gap: 8px; }
+.anotar span { font-size: 26px; line-height: 0; margin-top: -2px; }
+
+/* ---------- Navegação ---------- */
+.nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 10; background: var(--superficie); border-top: 1px solid var(--linha);
+  padding-bottom: env(safe-area-inset-bottom); }
+.nav div { max-width: 520px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); }
+.nav a { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 9px 0 10px; color: var(--suave); text-decoration: none; font-size: 13px; font-weight: 600; }
+.nav a .i { font-size: 22px; line-height: 1.1; filter: grayscale(1); opacity: 0.75; }
+.nav a.active { color: var(--marca); }
+.nav a.active .i { filter: none; opacity: 1; }
+
+/* ---------- Folha (janela que sobe de baixo) ---------- */
+.fundo-folha { position: fixed; inset: 0; background: rgba(16, 19, 25, 0.45); z-index: 30; display: flex; align-items: flex-end; justify-content: center; }
+.folha { background: var(--superficie); width: 100%; max-width: 520px; max-height: 92vh; overflow-y: auto; border-radius: 22px 22px 0 0;
+  padding: 10px 18px calc(22px + env(safe-area-inset-bottom)); animation: subir 0.18s ease-out; }
+.folha .alca { width: 40px; height: 5px; border-radius: 3px; background: var(--linha); margin: 0 auto 10px; }
+.folha .cab { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.folha .cab h2 { font-size: 21px; font-weight: 700; }
+.fechar { background: var(--fundo); border: 0; width: 36px; height: 36px; border-radius: 18px; font-size: 18px; }
+@keyframes subir { from { transform: translateY(40px); opacity: 0.6; } to { transform: none; opacity: 1; } }
+@media (min-width: 700px) {
+  .fundo-folha { align-items: center; }
+  .folha { border-radius: 22px; }
+}
+
+/* ---------- Formulário ---------- */
+.campo { display: block; margin-bottom: 16px; }
+.campo > .nome { display: block; font-weight: 650; font-size: 15px; margin-bottom: 7px; }
+.campo > .ajuda { display: block; color: var(--suave); font-size: 14px; margin: -3px 0 8px; }
+.entrada-texto { width: 100%; min-height: 50px; border-radius: 12px; border: 1.5px solid var(--linha); background: var(--superficie); padding: 0 14px; font-size: 17px; }
+.entrada-texto:focus { outline: none; border-color: var(--marca); }
+.valor-grande { display: flex; align-items: center; gap: 8px; border-bottom: 2px solid var(--linha); padding: 4px 2px 6px; }
+.valor-grande:focus-within { border-color: var(--marca); }
+.valor-grande span { font-size: 28px; font-weight: 650; color: var(--suave); }
+.valor-grande input { border: 0; outline: 0; width: 100%; font-size: 38px; font-weight: 750; background: none; padding: 0; }
+
+.alternar { display: grid; grid-template-columns: 1fr 1fr; background: var(--fundo); border-radius: 14px; padding: 4px; margin-bottom: 18px; }
+.alternar button { border: 0; background: none; min-height: 46px; border-radius: 11px; font-weight: 650; color: var(--suave); }
+.alternar button.sim { background: var(--superficie); color: var(--texto); box-shadow: var(--sombra); }
+
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { border: 1.5px solid var(--linha); background: var(--superficie); border-radius: 22px; min-height: 42px; padding: 0 14px; font-size: 15px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px; }
+.chip.sim { border-color: var(--marca); background: var(--marca); color: #fff; }
+.chip.pontilhado { border-style: dashed; color: var(--suave); }
+
+.dupla { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.trio { display: grid; grid-template-columns: 1.6fr 1fr; gap: 10px; }
+.acoes { display: flex; gap: 10px; margin-top: 8px; }
+.acoes > * { flex: 1; }
+
+/* ---------- Começar ---------- */
+.comecar { padding-top: 28px; }
+.passos { display: flex; gap: 6px; margin-bottom: 22px; }
+.passos i { flex: 1; height: 5px; border-radius: 3px; background: var(--linha); }
+.passos i.feito { background: var(--verde); }
+.comecar h1 { font-size: 28px; font-weight: 750; letter-spacing: -0.5px; margin-bottom: 8px; }
+.comecar .explica { color: var(--suave); margin-bottom: 22px; }
+.item-lista { background: var(--superficie); border-radius: var(--raio); box-shadow: var(--sombra); padding: 14px; margin-bottom: 12px; position: relative; }
+.item-lista .tirar { position: absolute; top: 8px; right: 8px; border: 0; background: none; color: var(--suave); font-size: 20px; width: 34px; height: 34px; }
+.rodape-fixo { position: sticky; bottom: 0; background: linear-gradient(transparent, var(--fundo) 30%); padding: 22px 0 18px; }
+
+/* ---------- Entrar ---------- */
+.entrar { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; padding: 24px 0 40px; }
+.entrar .logo { width: 64px; height: 64px; border-radius: 16px; margin-bottom: 18px; }
+.entrar h1 { font-size: 30px; font-weight: 750; margin-bottom: 6px; }
+.entrar p { color: var(--suave); margin-bottom: 26px; }
+
+/* ---------- Extrato ---------- */
+.mes-seletor { display: flex; align-items: center; justify-content: space-between; padding: 14px 0 6px; }
+.mes-seletor button { border: 0; background: var(--superficie); box-shadow: var(--sombra); width: 42px; height: 42px; border-radius: 21px; font-size: 20px; }
+.mes-seletor strong { font-size: 19px; text-transform: capitalize; }
+.dia { font-size: 14px; color: var(--suave); font-weight: 650; padding: 14px 2px 6px; }
+
+.carregando { color: var(--suave); padding: 40px 0; text-align: center; }
+.cartao-topo { display: flex; justify-content: space-between; align-items: baseline; padding: 14px 0 2px; }
+.cartao-topo h3 { font-size: 18px; }
+.grande { font-size: 30px; font-weight: 750; letter-spacing: -0.5px; }
+.pequeno { color: var(--suave); font-size: 14px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
