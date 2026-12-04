@@ -146,7 +146,9 @@ def inicio(
         "ano": ano,
         "mes": mes,
         "hoje": hoje,
-        "precisa_comecar": not contas,
+        # Sem nenhum saldo informado não há "quanto tenho": o começo pede os saldos,
+        # inclusive de contas criadas antes (no app antigo) sem saldo.
+        "precisa_comecar": not com_saldo,
         "somente_leitura": bool(dono.read_only),
         "saldo": saldo,
         "contas": contas,
@@ -229,15 +231,18 @@ def _primeiro_vencimento(dia: int, hoje: dt.date) -> dt.date:
 def comecar(dados: Comecar, session: Session = Depends(get_session), dono: User = Depends(require_user)):
     """Contas com saldo, cartões e contas fixas de uma vez, numa transação só.
 
-    Só para quem ainda não tem conta: o começo acontece uma vez. Depois, cada
-    coisa se cria na tela de Ajustes.
+    Só para quem ainda não informou saldo nenhum: o começo acontece uma vez.
+    Conta que já existe sem saldo (criada no app antigo) é reaproveitada pelo
+    nome — recebe o saldo, não ganha uma gêmea. Depois, tudo se faz em Ajustes.
     """
     from app.rotas_contas import _nome, _nome_livre
     from app.rotas_planejamento import novo_compromisso
 
     exigir_escrita(dono)
-    if session.exec(consulta(FinancialAccount, dono)).first() is not None:
+    if session.exec(consulta(AccountBalanceSnapshot, dono)).first() is not None:
         raise HTTPException(status_code=409, detail="Você já começou. Adicione contas em Ajustes.")
+    existentes = {c.name.strip().lower(): c for c in session.exec(consulta(FinancialAccount, dono)).all()
+                  if not c.archived}
     if not dados.contas:
         raise HTTPException(status_code=400, detail="Informe pelo menos uma conta.")
 
@@ -251,11 +256,13 @@ def comecar(dados: Comecar, session: Session = Depends(get_session), dono: User 
         if nome.lower() in vistos:
             raise HTTPException(status_code=400, detail=f"A conta {nome} aparece duas vezes.")
         vistos.add(nome.lower())
-        _nome_livre(session, dono, nome)
-        conta = FinancialAccount(user_id=dono.id, name=nome, type=AccountType.CHECKING,
-                                 restricted=False, include_in_planning=True)
-        session.add(conta)
-        session.flush()
+        conta = existentes.get(nome.lower())
+        if conta is None:
+            _nome_livre(session, dono, nome)
+            conta = FinancialAccount(user_id=dono.id, name=nome, type=AccountType.CHECKING,
+                                     restricted=False, include_in_planning=True)
+            session.add(conta)
+            session.flush()
         session.add(AccountBalanceSnapshot(user_id=dono.id, account_id=conta.id, observed_at=agora,
                                            balance=arredondar(c.saldo), source=SnapshotSource.MANUAL))
 

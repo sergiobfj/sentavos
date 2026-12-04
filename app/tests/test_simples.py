@@ -201,3 +201,24 @@ def test_categorias_padrao_nao_duplicam(client, session, dono, relogio):
     assert client.post("/simples/categorias-padrao").status_code == 200
     nomes = [c.name for c in session.exec(select(Category).where(Category.user_id == dono.id))]
     assert len(nomes) == len(set(nomes))
+
+
+def test_contas_antigas_sem_saldo_sao_reaproveitadas_no_comeco(client, session, dono, relogio):
+    # Contas criadas no app antigo, sem saldo nenhum: o app novo ainda pede o começo.
+    for nome in ("Nubank", "Itaú"):
+        assert client.post("/accounts", json={"name": nome, "type": "checking"}).status_code == 200
+    d, _ = _inicio(client)
+    assert d["precisa_comecar"] is True
+    assert {c["nome"] for c in d["contas"]} == {"Itaú", "Nubank"}
+
+    r = _comecar(client, contas=[{"nome": "nubank", "saldo": 10}, {"nome": "Carteira", "saldo": 5}])
+    assert r.status_code == 200, r.text
+    contas = session.exec(select(FinancialAccount).where(FinancialAccount.user_id == dono.id)).all()
+    assert sorted(c.name for c in contas) == ["Carteira", "Itaú", "Nubank"]  # sem gêmea
+    relogio.agora += dt.timedelta(hours=1)
+    d, exato = _inicio(client)
+    assert d["precisa_comecar"] is False
+    assert exato["saldo"] == Decimal("15")
+    # O Itaú, que ficou de fora, continua lá sem saldo (não se apaga nada).
+    assert next(c for c in d["contas"] if c["nome"] == "Itaú")["saldo"] is None
+    assert _comecar(client).status_code == 409
